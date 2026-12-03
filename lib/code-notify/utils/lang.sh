@@ -63,7 +63,7 @@ t() {
                 "team_task_completed")      echo "团队任务已完成" ;;
                 # Error
                 "error")                    echo "出错了" ;;
-                "error_occurred")           echo "发生了一个错误" ;;
+                "error_occurred")           echo "发生了一个错误：{tool}" ;;
                 # Test
                 "notifications_working")    echo "通知功能正常工作！" ;;
                 # Usage
@@ -94,7 +94,7 @@ t() {
                         "team_task_complete")       echo "Task Complete" ;;
                         "team_task_completed")      echo "agent-team task completed" ;;
                         "error")                    echo "Error" ;;
-                        "error_occurred")           echo "An error occurred" ;;
+                        "error_occurred")           echo "An error occurred in {tool}" ;;
                         "notifications_working")    echo "Notifications are working!" ;;
                         "usage_alert")              echo "Usage Alert" ;;
                         "usage_changed")            echo "usage changed" ;;
@@ -126,7 +126,7 @@ t() {
                 "team_task_complete")       echo "Task Complete" ;;
                 "team_task_completed")      echo "agent-team task completed" ;;
                 "error")                    echo "Error" ;;
-                "error_occurred")           echo "An error occurred" ;;
+                "error_occurred")           echo "An error occurred in {tool}" ;;
                 "notifications_working")    echo "Notifications are working!" ;;
                 "usage_alert")              echo "Usage Alert" ;;
                 "usage_changed")            echo "usage changed" ;;

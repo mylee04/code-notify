@@ -574,8 +574,9 @@ case "$HOOK_TYPE" in
     "error"|"failed")
         TITLE="$TOOL_DISPLAY ❌"
         SUBTITLE="$(t "error")"
-        MESSAGE="$TOOL_DISPLAY $(t "error_occurred")"
-        VOICE_MESSAGE="$TOOL_DISPLAY $(t "error_occurred")"
+        MESSAGE="$(t "error_occurred")"
+        MESSAGE="${MESSAGE//\{tool\}/$TOOL_DISPLAY}"
+        VOICE_MESSAGE="$MESSAGE"
         SOUND="Basso"
         ;;
     "test")
