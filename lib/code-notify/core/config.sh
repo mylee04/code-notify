@@ -1693,6 +1693,16 @@ export default function codeNotify(pi) {
     if (!ctx.hasUI && process.env.OMP_NOTIFY_ALL !== "1") return;
     await runNotifier(["omp", "approval"], ctx);
   });
+
+  // Questions from omp's ask tool also wait for the user, but they do not go
+  // through the approval gate (especially under approvalMode: yolo).
+  pi.on("tool_call", async (event, ctx) => {
+    const name = String(event?.toolName || "").toLowerCase();
+    if (name !== "ask" && name !== "askuserquestion") return;
+    if (!enabledEvents().has("approval")) return;
+    if (!ctx.hasUI && process.env.OMP_NOTIFY_ALL !== "1") return;
+    await runNotifier(["omp", "approval"], ctx);
+  });
 }
 EOF
 }

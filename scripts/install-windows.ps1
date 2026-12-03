@@ -297,7 +297,7 @@ function Show-OmpAlertsStatus {
     Write-Host ""
 
     $descriptions = @{
-        stop = "task completed successfully"
+        stop = "task completed or cancelled"
         error = "task ended with an error"
         approval = "tool call is waiting for approval"
         subagent = "subagent finished"
@@ -434,6 +434,15 @@ function Get-OmpExtensionContent {
         '',
         '  // omp emits this event only when an extension subscribes.',
         '  pi.on("tool_approval_requested", async (_event, ctx) => {',
+        '    if (!enabledEvents().has("approval")) return;',
+        '    if (!ctx.hasUI && process.env.OMP_NOTIFY_ALL !== "1") return;',
+        '    await runNotifier(["approval"], ctx);',
+        '  });',
+        '',
+        '  // Questions from omp ask tool also wait for the user, but bypass the approval gate.',
+        '  pi.on("tool_call", async (event, ctx) => {',
+        '    const name = String(event?.toolName || "").toLowerCase();',
+        '    if (name !== "ask" && name !== "askuserquestion") return;',
         '    if (!enabledEvents().has("approval")) return;',
         '    if (!ctx.hasUI && process.env.OMP_NOTIFY_ALL !== "1") return;',
         '    await runNotifier(["approval"], ctx);',

@@ -44,7 +44,7 @@ const fakePi = {
 
 mod.default(fakePi);
 
-for (const event of ["agent_end", "tool_approval_requested"]) {
+for (const event of ["agent_end", "tool_approval_requested", "tool_call"]) {
   if (typeof handlers[event] !== "function") {
     throw new Error(`extension did not register ${event}`);
   }
@@ -155,6 +155,19 @@ try {
   reset();
   await invoke("tool_approval_requested", {}, mainCtx({ hasUI: false }));
   expectNoCall("headless approval");
+
+  // omp's ask tool waits for an answer even under approvalMode: yolo.
+  reset();
+  await invoke("tool_call", { toolName: "ask" }, mainCtx());
+  expectCall(["omp", "approval"], "ask tool question");
+
+  reset();
+  await invoke("tool_call", { toolName: "AskUserQuestion" }, mainCtx());
+  expectCall(["omp", "approval"], "AskUserQuestion alias");
+
+  reset();
+  await invoke("tool_call", { toolName: "bash", input: {} }, mainCtx());
+  expectNoCall("unrelated tool call");
 
   // A present file defines the enabled set exactly.
   writeEvents("error");

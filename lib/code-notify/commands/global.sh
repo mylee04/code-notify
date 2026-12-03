@@ -1087,7 +1087,7 @@ show_omp_alerts_status() {
 
     for event in stop error approval subagent; do
         case "$event" in
-            stop) description="task completed successfully" ;;
+            stop) description="task completed or cancelled" ;;
             error) description="task ended with an error" ;;
             approval) description="tool call is waiting for approval" ;;
             subagent) description="subagent finished" ;;
