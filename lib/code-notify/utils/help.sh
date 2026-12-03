@@ -30,7 +30,7 @@ ${BOLD}COMMANDS:${RESET}
     ${GREEN}status${RESET} all      Show status for all tools (explicit alias)
     ${GREEN}test${RESET}            Send a test notification
     ${GREEN}update${RESET} [check]  Update code-notify or check the latest release
-    ${GREEN}alerts${RESET} <cmd>    Configure which events trigger alerts
+    ${GREEN}alerts${RESET} <cmd>    Configure notification events (Claude types, omp events)
     ${GREEN}channels${RESET} <cmd>  Configure Slack/Discord delivery
     ${GREEN}usage${RESET} <cmd>     Configure Codex/Claude usage alerts
     ${GREEN}voice${RESET} <cmd>     Voice notification commands

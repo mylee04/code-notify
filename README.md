@@ -157,7 +157,7 @@ npm packages are published with GitHub Actions Trusted Publisher and npm provena
 | `cn update check`    | Check the latest release and show the update command |
 | `cn click-through`   | Show current macOS click-through mappings    |
 | `cn click-through add <app>` | Add a macOS click-through mapping    |
-| `cn alerts`          | Configure which events trigger notifications (Claude Notification types only on native Windows) |
+| `cn alerts`          | Configure which events trigger notifications (Claude types; omp via `cn alerts omp`) |
 | `cn alerts omp`      | Show or toggle omp event notifications (`stop`, `error`, `approval`, `subagent`) |
 | `cn channels`        | Configure Slack/Discord delivery channels    |
 | `cn usage`           | Configure Codex/Claude usage alerts          |

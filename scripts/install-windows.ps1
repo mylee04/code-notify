@@ -2172,7 +2172,7 @@ COMMANDS:
     test            Send a test notification
     update [check]  Update code-notify or check the latest release
     channels <cmd>  Configure Slack/Discord delivery
-    alerts [cmd]    Show or configure Claude notification types
+    alerts [cmd]    Show or configure notification types (Claude, omp)
     usage <cmd>     Configure Codex/Claude usage alert settings
     voice on        Enable voice notifications
     voice off       Disable voice notifications
