@@ -122,6 +122,7 @@ $script:ClaudeAlertTypes = @("idle_prompt", "permission_prompt", "auth_success",
 $script:VoiceFile = "$script:NotificationsDir\voice-enabled"
 $script:SoundEnabledFile = "$script:NotificationsDir\sound-enabled"
 $script:SoundCustomFile = "$script:NotificationsDir\sound-custom"
+$script:LangFile = "$script:NotificationsDir\lang"
 $script:DefaultSoundFile = "C:\Windows\Media\chimes.wav"
 $script:CodexHome = "$env:USERPROFILE\.codex"
 $script:CodexConfigFile = "$script:CodexHome\config.toml"
@@ -145,6 +146,76 @@ function Get-ToolDisplayName {
         "codex" { return "Codex" }
         "gemini" { return "Gemini" }
         default { return "Claude Code" }
+    }
+}
+
+# Notification language lives beside the other notification settings so the
+# bash and Windows runtimes read the same file.
+function Get-CnLang {
+    if (Test-Path $script:LangFile) {
+        $raw = (Get-Content $script:LangFile -Raw -ErrorAction SilentlyContinue).Trim().ToLowerInvariant()
+        if ($raw -in @("zh", "zh-cn", "zh_cn", "cn")) {
+            return "zh"
+        }
+    }
+
+    return "en"
+}
+
+# Decode UTF-8 base64 so this installer stays ASCII for Windows PowerShell 5.1.
+function ZH {
+    param([string]$B64)
+    return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($B64))
+}
+
+function Set-CnLang {
+    param([string]$Lang)
+
+    $normalized = if ($Lang -in @("zh", "zh-cn", "zh_cn", "cn")) { "zh" } else { "en" }
+    if (-not (Test-Path $script:NotificationsDir)) {
+        New-Item -ItemType Directory -Path $script:NotificationsDir -Force | Out-Null
+    }
+    $normalized | Set-Content $script:LangFile -Encoding ASCII
+}
+
+function Invoke-LangCommand {
+    param([string[]]$LangArgs = @())
+
+    $sub = if ($LangArgs.Count -gt 0 -and $LangArgs[0]) { $LangArgs[0].ToLowerInvariant() } else { "status" }
+    $current = Get-CnLang
+
+    switch ($sub) {
+        "zh" {
+            Set-CnLang "zh"
+            Write-Success "Language set to Chinese"
+            Write-Info "Notifications will now display in Chinese. Run cn test to verify."
+        }
+        "en" {
+            Set-CnLang "en"
+            Write-Success "Language set to English"
+            Write-Info "Notifications will now display in English. Run cn test to verify."
+        }
+        "status" {
+            if ($current -eq "zh") {
+                Write-Host "Current language: Chinese (zh)"
+                Write-Host ""
+                Write-Host "Switch to English: cn lang en"
+            } else {
+                Write-Host "Current language: English (en)"
+                Write-Host ""
+                Write-Host "Switch to Chinese: cn lang zh"
+            }
+        }
+        "help" {
+            Write-Host "Usage: cn lang [en|zh|status]"
+            Write-Host ""
+            Write-Host "  en      English (default)"
+            Write-Host "  zh      Chinese"
+        }
+        default {
+            Write-Host "[X] Unknown language: $sub" -ForegroundColor Red
+            Write-Host "Available: en, zh"
+        }
     }
 }
 
@@ -1177,6 +1248,14 @@ function Show-Status {
         }
     }
 
+    # Language status
+    Write-Host ""
+    if ((Get-CnLang) -eq "zh") {
+        Write-Host "[G] Language: Chinese (zh)" -ForegroundColor Gray
+    } else {
+        Write-Host "[G] Language: English (en)" -ForegroundColor Gray
+    }
+
     # Voice status
     Write-Host ""
     if (Test-Path $script:VoiceFile) {
@@ -1294,11 +1373,16 @@ function Send-TestNotification {
     Write-Host "`n[*] Testing Notifications" -ForegroundColor Cyan
     Write-Host "=========================`n" -ForegroundColor Cyan
 
-    Send-Notification -Title "Code-Notify Test" -Message "Notifications are working!" -Type "success"
+    $lang = Get-CnLang
+    $title = if ($lang -eq "zh") { ZH "Q29kZS1Ob3RpZnkg5rWL6K+V" } else { "Code-Notify Test" }
+    $message = if ($lang -eq "zh") { ZH "6YCa55+l5Yqf6IO95q2j5bi45bel5L2c77yB" } else { "Notifications are working!" }
+    $voiceMessage = if ($lang -eq "zh") { ZH "5rWL6K+V6YCa55+l5oiQ5Yqf" } else { "Test notification successful, Master" }
+
+    Send-Notification -Title $title -Message $message -Type "success"
     Write-Success "Test notification sent!"
 
     if (Test-Path $script:VoiceFile) {
-        Send-VoiceNotification -Message "Test notification successful, Master"
+        Send-VoiceNotification -Message $voiceMessage
     }
 }
 
@@ -1897,6 +1981,7 @@ COMMANDS:
     usage <cmd>     Configure Codex/Claude usage alert settings
     voice on        Enable voice notifications
     voice off       Disable voice notifications
+    lang [en|zh]    Set notification language (default: en)
     help            Show this help message
     version         Show version information
 
@@ -1913,6 +1998,11 @@ SOUND COMMANDS:
     sound test      Play current sound
     sound list      Show available system sounds
     sound status    Show sound configuration
+
+LANGUAGE COMMANDS:
+    lang en         Switch notification text to English (default)
+    lang zh         Switch notification text to Chinese
+    lang status     Show the current language
 
 CHANNEL COMMANDS:
     channels status
@@ -1953,6 +2043,7 @@ EXAMPLES:
     cn usage setup
     cn sound on               # Enable notification sounds
     cn sound set C:\sounds\ding.wav  # Use custom sound
+    cn lang zh                # Switch notification text to Chinese
 
 MORE INFO:
     https://github.com/mylee04/code-notify
@@ -2048,6 +2139,12 @@ function Invoke-CodeNotify {
         "channels" {
             Invoke-ChannelsCommand -SubCommand ($(if ($SubCommand) { $SubCommand } else { "status" })) -Args $Args
         }
+        "lang" {
+            $langArgs = @()
+            if ($SubCommand) { $langArgs += $SubCommand }
+            if ($Args) { $langArgs += $Args }
+            Invoke-LangCommand -LangArgs $langArgs
+        }
         "alerts" {
             Invoke-ClaudeAlertsCommand -Action $SubCommand -AlertType ($Args | Select-Object -First 1)
         }
@@ -2139,6 +2236,71 @@ $VoiceFile = "$ClaudeHome\notifications\voice-enabled"
 $LogFile = "$ClaudeHome\logs\notifications.log"
 $CodeNotifyConfigDir = "$env:USERPROFILE\.config\code-notify"
 $ChannelsFile = "$CodeNotifyConfigDir\channels.json"
+$LangFile = "$ClaudeHome\notifications\lang"
+
+# Same language file as the bash runtime. Read once per notification process.
+$CnLang = "en"
+if (Test-Path $LangFile) {
+    $rawLang = (Get-Content $LangFile -Raw -ErrorAction SilentlyContinue).Trim().ToLowerInvariant()
+    if ($rawLang -in @("zh", "zh-cn", "zh_cn", "cn")) {
+        $CnLang = "zh"
+    }
+}
+
+# Chinese text is stored as UTF-8 base64 because this installer is
+# distributed as a BOM-less script that Windows PowerShell 5.1 reads as ANSI.
+function ZH {
+    param([string]$B64)
+    return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($B64))
+}
+
+function T {
+    param([string]$Key)
+
+    if ($CnLang -eq "zh") {
+        switch ($Key) {
+            "task_complete" { return (ZH "5Lu75Yqh5a6M5oiQ") }
+            "input_required" { return (ZH "6ZyA6KaB56Gu6K6k") }
+            "command_approval" { return (ZH "5ZG95Luk5a6h5om5") }
+            "error" { return (ZH "5Ye66ZSZ5LqG") }
+            "test_title" { return (ZH "Q29kZS1Ob3RpZnkg5rWL6K+V") }
+            "test_message" { return (ZH "6YCa55+l5Yqf6IO95q2j5bi45bel5L2c77yB") }
+            "test_voice" { return (ZH "5rWL6K+V6YCa55+l5oiQ5Yqf") }
+            "usage_alert" { return (ZH "55So6YeP5o+Q6YaS") }
+            "usage_changed" { return (ZH "55So6YeP5Y+R55Sf5Y+Y5YyW") }
+            "tokens_reset" { return (ZH "6aKd5bqm6YeN572u") }
+            "tokens_have_reset" { return (ZH "6aKd5bqm5bey6YeN572u77yM5oGi5aSN5YiwIDEwMCXjgII=") }
+            "completed_the_task" { return (ZH "5bey5a6M5oiQ5Lu75Yqh77yIezB977yJ") }
+            "needs_your_input" { return (ZH "6ZyA6KaB5L2g55qE6L6T5YWl77yIezB977yJ") }
+            "wants_to_run" { return (ZH "6KaB5rGC5omn6KGM5ZG95Luk77yIezB977yJ") }
+            "error_occurred" { return (ZH "5Y+R55Sf5LqG5LiA5Liq6ZSZ6K+v77yIezB977yJ") }
+            "status_update" { return (ZH "54q25oCB5pu05paw") }
+            "status_update_from" { return (ZH "5p2l6IeqIHswfSDnmoTnirbmgIHmm7TmlrA=") }
+            default { return $Key }
+        }
+    }
+
+    switch ($Key) {
+        "task_complete" { return "Task Complete" }
+        "input_required" { return "Input Required" }
+        "command_approval" { return "Command Approval" }
+        "error" { return "Error" }
+        "test_title" { return "Code-Notify Test" }
+        "test_message" { return "Notifications are working correctly!" }
+        "test_voice" { return "Test notification successful" }
+        "usage_alert" { return "usage alert" }
+        "usage_changed" { return "usage changed" }
+        "tokens_reset" { return "token limit reset" }
+        "tokens_have_reset" { return "tokens have reset. Usage is back to 100%." }
+        "completed_the_task" { return "completed the task in {0}" }
+        "needs_your_input" { return "needs your input in {0}" }
+        "wants_to_run" { return "wants to run a command in {0}" }
+        "error_occurred" { return "An error occurred in {0}" }
+        "status_update" { return "Status update" }
+        "status_update_from" { return "Status update from {0}" }
+        default { return $Key }
+    }
+}
 
 # Read hook data from stdin (Claude Code passes JSON with hook context)
 $HookData = ""
@@ -2438,44 +2600,44 @@ if (-not $ProjectName) {
 # Set notification content based on hook type
 switch ($HookType.ToLower()) {
     "stop" {
-        $Title = "$ToolDisplay - Task Complete"
-        $Message = "$ToolDisplay completed the task in $ProjectName"
-        $VoiceMessage = "$ToolDisplay completed the task in $ProjectName"
+        $Title = "$ToolDisplay - $(T 'task_complete')"
+        $Message = "$ToolDisplay " + ((T 'completed_the_task') -f $ProjectName)
+        $VoiceMessage = $Message
     }
     "notification" {
-        $Title = "$ToolDisplay - Input Required"
-        $Message = "$ToolDisplay needs your input in $ProjectName"
-        $VoiceMessage = "$ToolDisplay needs your input in $ProjectName"
+        $Title = "$ToolDisplay - $(T 'input_required')"
+        $Message = "$ToolDisplay " + ((T 'needs_your_input') -f $ProjectName)
+        $VoiceMessage = $Message
     }
     "pretooluse" {
-        $Title = "$ToolDisplay - Command Approval"
-        $Message = "$ToolDisplay wants to run a command in $ProjectName"
-        $VoiceMessage = "$ToolDisplay wants to run a command in $ProjectName"
+        $Title = "$ToolDisplay - $(T 'command_approval')"
+        $Message = "$ToolDisplay " + ((T 'wants_to_run') -f $ProjectName)
+        $VoiceMessage = $Message
     }
     "error" {
-        $Title = "$ToolDisplay - Error"
-        $Message = "An error occurred in $ProjectName"
-        $VoiceMessage = "An error occurred in $ProjectName"
+        $Title = "$ToolDisplay - $(T 'error')"
+        $Message = (T 'error_occurred') -f $ProjectName
+        $VoiceMessage = $Message
     }
     "test" {
-        $Title = "Code-Notify Test"
-        $Message = "Notifications are working correctly!"
-        $VoiceMessage = "Test notification successful"
+        $Title = T 'test_title'
+        $Message = T 'test_message'
+        $VoiceMessage = T 'test_voice'
     }
     "usage" {
-        $Title = if ($env:CODE_NOTIFY_USAGE_TITLE) { $env:CODE_NOTIFY_USAGE_TITLE } else { "$ToolDisplay usage alert" }
-        $Message = if ($env:CODE_NOTIFY_USAGE_MESSAGE) { $env:CODE_NOTIFY_USAGE_MESSAGE } else { "$ToolDisplay usage changed" }
-        $VoiceMessage = if ($env:CODE_NOTIFY_USAGE_VOICE_MESSAGE) { $env:CODE_NOTIFY_USAGE_VOICE_MESSAGE } else { "$ToolDisplay usage alert" }
+        $Title = if ($env:CODE_NOTIFY_USAGE_TITLE) { $env:CODE_NOTIFY_USAGE_TITLE } else { "$ToolDisplay $(T 'usage_alert')" }
+        $Message = if ($env:CODE_NOTIFY_USAGE_MESSAGE) { $env:CODE_NOTIFY_USAGE_MESSAGE } else { "$ToolDisplay $(T 'usage_changed')" }
+        $VoiceMessage = if ($env:CODE_NOTIFY_USAGE_VOICE_MESSAGE) { $env:CODE_NOTIFY_USAGE_VOICE_MESSAGE } else { "$ToolDisplay $(T 'usage_alert')" }
     }
     "usage_reset" {
-        $Title = if ($env:CODE_NOTIFY_USAGE_TITLE) { $env:CODE_NOTIFY_USAGE_TITLE } else { "$ToolDisplay token limit reset" }
-        $Message = if ($env:CODE_NOTIFY_USAGE_MESSAGE) { $env:CODE_NOTIFY_USAGE_MESSAGE } else { "$ToolDisplay tokens have reset. Usage is back to 100%." }
-        $VoiceMessage = if ($env:CODE_NOTIFY_USAGE_VOICE_MESSAGE) { $env:CODE_NOTIFY_USAGE_VOICE_MESSAGE } else { "$ToolDisplay token limit reset" }
+        $Title = if ($env:CODE_NOTIFY_USAGE_TITLE) { $env:CODE_NOTIFY_USAGE_TITLE } else { "$ToolDisplay $(T 'tokens_reset')" }
+        $Message = if ($env:CODE_NOTIFY_USAGE_MESSAGE) { $env:CODE_NOTIFY_USAGE_MESSAGE } else { "$ToolDisplay $(T 'tokens_have_reset')" }
+        $VoiceMessage = if ($env:CODE_NOTIFY_USAGE_VOICE_MESSAGE) { $env:CODE_NOTIFY_USAGE_VOICE_MESSAGE } else { "$ToolDisplay $(T 'tokens_reset')" }
     }
     default {
         $Title = $ToolDisplay
-        $Message = "Status update: $HookType"
-        $VoiceMessage = "Status update from $ProjectName"
+        $Message = "$(T 'status_update'): $HookType"
+        $VoiceMessage = (T 'status_update_from') -f $ProjectName
     }
 }
 

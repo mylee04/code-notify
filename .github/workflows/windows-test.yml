@@ -317,6 +317,35 @@ jobs:
         & "$env:USERPROFILE\.claude\notifications\notify.ps1" "test" 2>&1
         Write-Host "OK: Notification script executed" -ForegroundColor Green
 
+    - name: Test notification language
+      run: |
+        $cn = "$env:USERPROFILE\.code-notify\bin\cn.ps1"
+        $lang = "$env:USERPROFILE\.claude\notifications\lang"
+        $notify = "$env:USERPROFILE\.claude\notifications\notify.ps1"
+        $log = "$env:USERPROFILE\.claude\logs\notifications.log"
+
+        & $cn lang zh 6>&1 | Out-Null
+        if ((Get-Content $lang -Raw).Trim() -ne "zh") { throw "cn lang zh did not persist" }
+
+        $status = & $cn status 6>&1 | Out-String
+        if ($status -notmatch "Language: Chinese") { throw "status did not show Chinese" }
+
+        $env:CODE_NOTIFY_STOP_RATE_LIMIT_SECONDS = "0"
+        Remove-Item $log -Force -ErrorAction SilentlyContinue
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify stop claude
+        if ((Get-Content $log -Raw) -notmatch "已完成任务") { throw "Chinese completion notification missing" }
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify error claude
+        if ((Get-Content $log -Raw) -notmatch "发生了一个错误") { throw "Chinese error notification missing" }
+
+        & $cn lang en 6>&1 | Out-Null
+        Remove-Item $log -Force -ErrorAction SilentlyContinue
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify stop claude
+        if ((Get-Content $log -Raw) -notmatch "completed the task") { throw "English completion notification missing after switching back" }
+
+        $help = & $cn help 6>&1 | Out-String
+        if ($help -notmatch "LANGUAGE COMMANDS:") { throw "help missing LANGUAGE COMMANDS" }
+        Write-Host "OK: Windows notification language" -ForegroundColor Green
+
     - name: Test uninstall
       run: |
         powershell -ExecutionPolicy Bypass -File scripts/install-windows.ps1 -Uninstall

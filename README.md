@@ -181,7 +181,7 @@ cn lang en       # Switch back to English
 cn lang status   # Show the current language
 ```
 
-The choice is stored in `~/.claude/notifications/lang`. It applies to the macOS/Linux notifier (titles, subtitles, message text, and voice text). Native Windows notifications currently remain in English.
+The choice is stored in `~/.claude/notifications/lang`. It applies to titles, subtitles, message text, and voice text on macOS, Linux, and native Windows.
 
 ## How It Works
 
