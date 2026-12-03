@@ -299,7 +299,7 @@ function Show-OmpAlertsStatus {
     $descriptions = @{
         stop = "task completed or cancelled"
         error = "task ended with an error"
-        approval = "tool call is waiting for approval"
+        approval = "tool approval or omp question"
         subagent = "subagent finished"
     }
 
@@ -381,6 +381,8 @@ function Get-OmpExtensionContent {
         'const EVENTS_FILE = process.env.CODE_NOTIFY_OMP_EVENTS_FILE || join(homedir(), ".claude", "notifications", "events-omp");',
         'const ALL_EVENTS = ["stop", "error", "approval", "subagent"];',
         'const DEFAULT_EVENTS = ["stop", "error", "approval"];',
+        '// omp has no question event; its ask tool blocks even under approvalMode: yolo.',
+        'const QUESTION_TOOLS = ["ask", "askuserquestion"];',
         '',
         '// A missing file means defaults; an empty file means every event is off.',
         'function enabledEvents() {',
@@ -442,7 +444,7 @@ function Get-OmpExtensionContent {
         '  // Questions from omp ask tool also wait for the user, but bypass the approval gate.',
         '  pi.on("tool_call", async (event, ctx) => {',
         '    const name = String(event?.toolName || "").toLowerCase();',
-        '    if (name !== "ask" && name !== "askuserquestion") return;',
+        '    if (!QUESTION_TOOLS.includes(name)) return;',
         '    if (!enabledEvents().has("approval")) return;',
         '    if (!ctx.hasUI && process.env.OMP_NOTIFY_ALL !== "1") return;',
         '    await runNotifier(["approval"], ctx);',

@@ -1089,7 +1089,7 @@ show_omp_alerts_status() {
         case "$event" in
             stop) description="task completed or cancelled" ;;
             error) description="task ended with an error" ;;
-            approval) description="tool call is waiting for approval" ;;
+            approval) description="tool approval or omp question" ;;
             subagent) description="subagent finished" ;;
         esac
 

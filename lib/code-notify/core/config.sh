@@ -1630,6 +1630,9 @@ const NOTIFIER = "${notify_script}";
 const EVENTS_FILE = process.env.CODE_NOTIFY_OMP_EVENTS_FILE || join(homedir(), ".claude", "notifications", "events-omp");
 const ALL_EVENTS = ["stop", "error", "approval", "subagent"];
 const DEFAULT_EVENTS = ["stop", "error", "approval"];
+// omp has no question event; its ask tool blocks for an answer even under
+// approvalMode: yolo, so tool_call is the only reliable signal.
+const QUESTION_TOOLS = ["ask", "askuserquestion"];
 
 // The notifier also filters, but checking here avoids spawning a process for
 // events the user turned off. A missing file means defaults; an empty file
@@ -1698,7 +1701,7 @@ export default function codeNotify(pi) {
   // through the approval gate (especially under approvalMode: yolo).
   pi.on("tool_call", async (event, ctx) => {
     const name = String(event?.toolName || "").toLowerCase();
-    if (name !== "ask" && name !== "askuserquestion") return;
+    if (!QUESTION_TOOLS.includes(name)) return;
     if (!enabledEvents().has("approval")) return;
     if (!ctx.hasUI && process.env.OMP_NOTIFY_ALL !== "1") return;
     await runNotifier(["omp", "approval"], ctx);
