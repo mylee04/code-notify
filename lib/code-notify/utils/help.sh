@@ -64,11 +64,16 @@ ${BOLD}ALERT TYPES:${RESET}
     ${GREEN}alerts remove${RESET} <type> Remove a notification type
     ${GREEN}alerts reset${RESET}        Reset to default (idle_prompt only)
 
+    ${GREEN}alerts omp${RESET}            Show omp event switches
+    ${GREEN}alerts omp on${RESET} <event>  Enable stop, error, approval, or subagent
+    ${GREEN}alerts omp off${RESET} <event> Disable an omp event
+    ${GREEN}alerts omp reset${RESET}      Back to stop|error|approval (subagent off)
+
     Notification types: ${CYAN}idle_prompt${RESET} (default), ${CYAN}permission_prompt${RESET}, ${CYAN}auth_success${RESET}, ${CYAN}elicitation_dialog${RESET}, ${CYAN}ask_user${RESET}
     Claude events: ${CYAN}SubagentStart${RESET}, ${CYAN}SubagentStop${RESET}, ${CYAN}TeammateIdle${RESET}, ${CYAN}TaskCreated${RESET}, ${CYAN}TaskCompleted${RESET}
     Note: alert-type matching applies to Claude Code and Gemini CLI hooks.
           Codex currently exposes completion events through its notify payload.
-          omp exposes completion events through a generated extension module.
+          omp exposes completion, approval, and subagent events; toggle them with 'alerts omp'.
 
 ${BOLD}VOICE COMMANDS:${RESET}
     ${GREEN}voice on${RESET}            Enable voice for all tools
@@ -143,6 +148,8 @@ ${BOLD}EXAMPLES:${RESET}
     cn alerts add ask_user
     cn alerts add SubagentStop       # Also notify when Claude subagents finish
     cn alerts reset         # Back to idle_prompt only (less noisy)
+    cn alerts omp           # Show omp event switches
+    cn alerts omp off approval  # Keep omp completion/error notifications only
     cn channels add slack https://hooks.slack.com/services/...
     cn channels add discord https://discord.com/api/webhooks/...
     cn usage on

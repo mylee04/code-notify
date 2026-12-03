@@ -2202,6 +2202,13 @@ CHANNEL COMMANDS:
     channels test <name|all>
     channels on|off
 
+ALERT COMMANDS:
+    alerts add|remove <type>        Claude notification types
+    alerts reset                    Back to idle_prompt only
+    alerts omp                      Show omp event switches
+    alerts omp on|off <event>       Toggle stop, error, approval, or subagent
+    alerts omp reset                Back to stop|error|approval (subagent off)
+
 USAGE COMMANDS:
     usage status
     usage setup [codex|claude|all]
@@ -2233,6 +2240,7 @@ EXAMPLES:
     cn usage setup
     cn alerts omp             # Show omp event switches
     cn alerts omp off approval # Stop omp approval notifications
+    cn alerts omp on subagent  # Include omp subagent completions
     cn sound on               # Enable notification sounds
     cn sound set C:\sounds\ding.wav  # Use custom sound
 
