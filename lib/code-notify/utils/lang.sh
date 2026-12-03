@@ -64,6 +64,8 @@ t() {
                 # Error
                 "error")                    echo "出错了" ;;
                 "error_occurred")           echo "发生了一个错误：{tool}" ;;
+                "cancelled")                echo "已取消" ;;
+                "session_cancelled")        echo "会话已取消" ;;
                 # Test
                 "notifications_working")    echo "通知功能正常工作！" ;;
                 # Usage
@@ -95,6 +97,8 @@ t() {
                         "team_task_completed")      echo "agent-team task completed" ;;
                         "error")                    echo "Error" ;;
                         "error_occurred")           echo "An error occurred in {tool}" ;;
+                        "cancelled")                echo "Cancelled" ;;
+                        "session_cancelled")        echo "session cancelled" ;;
                         "notifications_working")    echo "Notifications are working!" ;;
                         "usage_alert")              echo "Usage Alert" ;;
                         "usage_changed")            echo "usage changed" ;;
@@ -127,6 +131,8 @@ t() {
                 "team_task_completed")      echo "agent-team task completed" ;;
                 "error")                    echo "Error" ;;
                 "error_occurred")           echo "An error occurred in {tool}" ;;
+                "cancelled")                echo "Cancelled" ;;
+                "session_cancelled")        echo "session cancelled" ;;
                 "notifications_working")    echo "Notifications are working!" ;;
                 "usage_alert")              echo "Usage Alert" ;;
                 "usage_changed")            echo "usage changed" ;;

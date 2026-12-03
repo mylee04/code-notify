@@ -152,6 +152,12 @@ grep -q "\[omp\] \[demo\] An error occurred in omp" "$notifier_log" || fail "omp
 pass "notifier maps the error stop reason"
 
 > "$notifier_log"
+run_notifier omp agent_end aborted
+grep -q "\[omp\] \[demo\] omp session cancelled" "$notifier_log" || fail "omp aborted did not produce a cancelled notification"
+grep -q "Error" "$notifier_log" && fail "omp aborted was still treated as an error"
+pass "notifier maps aborted to a cancelled notification"
+
+> "$notifier_log"
 run_notifier omp approval
 grep -q "\[omp\] \[demo\] omp needs your input" "$notifier_log" || fail "omp approval did not produce an input-required notification"
 pass "notifier maps omp approvals"

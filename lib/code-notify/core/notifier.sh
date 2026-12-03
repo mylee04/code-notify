@@ -174,7 +174,8 @@ if [[ "$RAW_ARG1" == "omp" ]]; then
     case "${RAW_ARG2:-agent_end}" in
         "agent_end")
             case "$RAW_ARG3" in
-                "error"|"aborted"|"length") HOOK_TYPE="error" ;;
+                "aborted") HOOK_TYPE="cancelled" ;;
+                "error"|"length") HOOK_TYPE="error" ;;
                 *) HOOK_TYPE="stop" ;;
             esac
             ;;
@@ -210,6 +211,7 @@ if [[ "$TOOL_NAME" == "omp" ]]; then
     OMP_EVENT_CATEGORY=""
     case "$HOOK_TYPE" in
         "stop") OMP_EVENT_CATEGORY="stop" ;;
+        "cancelled") OMP_EVENT_CATEGORY="stop" ;;
         "error") OMP_EVENT_CATEGORY="error" ;;
         "notification") [[ "${OMP_SUBTYPE:-}" == "approval" ]] && OMP_EVENT_CATEGORY="approval" ;;
         "SubagentStop") OMP_EVENT_CATEGORY="subagent" ;;
@@ -505,7 +507,7 @@ should_suppress_notification() {
 }
 
 # Check if notification should be suppressed
-if [[ "$HOOK_TYPE" == "stop" ]] || [[ "$HOOK_TYPE" == "notification" ]] || [[ "$HOOK_TYPE" == "error" ]] || [[ "$HOOK_TYPE" == "PreToolUse" ]] || is_claude_event_hook; then
+if [[ "$HOOK_TYPE" == "stop" ]] || [[ "$HOOK_TYPE" == "cancelled" ]] || [[ "$HOOK_TYPE" == "notification" ]] || [[ "$HOOK_TYPE" == "error" ]] || [[ "$HOOK_TYPE" == "PreToolUse" ]] || is_claude_event_hook; then
     if should_suppress_notification; then
         exit 0
     fi
@@ -570,6 +572,13 @@ case "$HOOK_TYPE" in
         MESSAGE="$TOOL_DISPLAY $(t "team_task_completed")"
         VOICE_MESSAGE="$TOOL_DISPLAY $(t "task_complete")"
         SOUND="Glass"
+        ;;
+    "cancelled")
+        TITLE="$TOOL_DISPLAY ⏹"
+        SUBTITLE="$(t "cancelled")"
+        MESSAGE="$TOOL_DISPLAY $(t "session_cancelled")"
+        VOICE_MESSAGE="$MESSAGE"
+        SOUND="Pop"
         ;;
     "error"|"failed")
         TITLE="$TOOL_DISPLAY ❌"

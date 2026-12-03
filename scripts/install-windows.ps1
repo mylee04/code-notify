@@ -426,7 +426,7 @@ function Get-OmpExtensionContent {
         '    if (isSubagent) {',
         '      await runNotifier(["subagent_end"], ctx);',
         '    } else {',
-        '      const category = (reason === "error" || reason === "aborted" || reason === "length") ? "error" : "stop";',
+        '      const category = (reason === "error" || reason === "length") ? "error" : "stop";',
         '      if (!allowed.has(category)) return;',
         '      await runNotifier(["agent_end", reason || "stop"], ctx);',
         '    }',
@@ -2550,6 +2550,8 @@ function T {
             "input_required" { return (ZH "6ZyA6KaB56Gu6K6k") }
             "command_approval" { return (ZH "5ZG95Luk5a6h5om5") }
             "error" { return (ZH "5Ye66ZSZ5LqG") }
+            "cancelled" { return (ZH "5bey5Y+W5raI") }
+            "session_cancelled" { return (ZH "5Lya6K+d5bey5Y+W5raI") }
             "test_title" { return (ZH "Q29kZS1Ob3RpZnkg5rWL6K+V") }
             "test_message" { return (ZH "6YCa55+l5Yqf6IO95q2j5bi45bel5L2c77yB") }
             "test_voice" { return (ZH "5rWL6K+V6YCa55+l5oiQ5Yqf") }
@@ -2572,6 +2574,8 @@ function T {
         "input_required" { return "Input Required" }
         "command_approval" { return "Command Approval" }
         "error" { return "Error" }
+        "cancelled" { return "Cancelled" }
+        "session_cancelled" { return "session cancelled" }
         "test_title" { return "Code-Notify Test" }
         "test_message" { return "Notifications are working correctly!" }
         "test_voice" { return "Test notification successful" }
@@ -2679,7 +2683,10 @@ if ($HookType -eq "omp") {
     $ToolName = "omp"
     $ProjectName = ""
     if ($OmpEvent -eq "agent_end") {
-        if (@("error", "aborted", "length") -contains $OmpDetail) {
+        if ($OmpDetail -eq "aborted") {
+            $HookType = "cancelled"
+            $OmpEventCategory = "stop"
+        } elseif (@("error", "length") -contains $OmpDetail) {
             $HookType = "error"
             $OmpEventCategory = "error"
         } else {
@@ -2945,7 +2952,7 @@ function Test-ShouldSuppressNotification {
 }
 
 # Check if notification should be suppressed
-if ($HookType -eq "stop" -or $HookType -eq "notification" -or $HookType -eq "error" -or $HookType -eq "pretooluse" -or ($EventHookTypes -contains $HookType)) {
+if ($HookType -eq "stop" -or $HookType -eq "cancelled" -or $HookType -eq "notification" -or $HookType -eq "error" -or $HookType -eq "pretooluse" -or ($EventHookTypes -contains $HookType)) {
     if (Test-ShouldSuppressNotification) {
         exit 0  # Skip this notification
     }
@@ -2983,6 +2990,11 @@ switch ($HookType.ToLower()) {
     "pretooluse" {
         $Title = "$ToolDisplay - $(T 'command_approval')"
         $Message = "$ToolDisplay " + ((T 'wants_to_run') -f $ProjectName)
+        $VoiceMessage = $Message
+    }
+    "cancelled" {
+        $Title = "$ToolDisplay - $(T 'cancelled')"
+        $Message = "$ToolDisplay $(T 'session_cancelled')"
         $VoiceMessage = $Message
     }
     "error" {

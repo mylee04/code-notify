@@ -1681,7 +1681,7 @@ export default function codeNotify(pi) {
     if (isSubagent) {
       await runNotifier(["omp", "subagent_end"], ctx);
     } else {
-      const category = (reason === "error" || reason === "aborted" || reason === "length") ? "error" : "stop";
+      const category = (reason === "error" || reason === "length") ? "error" : "stop";
       if (!allowed.has(category)) return;
       await runNotifier(["omp", "agent_end", reason || "stop"], ctx);
     }

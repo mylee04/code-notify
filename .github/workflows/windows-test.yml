@@ -440,6 +440,8 @@ jobs:
         if ((Get-Content $log -Raw) -notmatch "已完成任务") { throw "Chinese completion notification missing" }
         & powershell -NoProfile -ExecutionPolicy Bypass -File $notify error claude
         if ((Get-Content $log -Raw) -notmatch "发生了一个错误") { throw "Chinese error notification missing" }
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify omp agent_end aborted
+        if ((Get-Content $log -Raw) -notmatch "会话已取消") { throw "Chinese cancelled notification missing" }
 
         & $cn lang en 6>&1 | Out-Null
         Remove-Item $log -Force -ErrorAction SilentlyContinue
