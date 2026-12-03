@@ -2,6 +2,9 @@
 
 # Configuration management for Code-Notify
 
+_code_notify_config_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$_code_notify_config_dir/../utils/omp-events.sh"
+
 # Default paths - Claude Code
 DEFAULT_CLAUDE_HOME="$HOME/.claude"
 ALT_CLAUDE_SETTINGS_HOME="$HOME/.config/.claude"
@@ -1618,14 +1621,35 @@ generate_omp_extension() {
 // ${OMP_EXTENSION_VERSION_MARKER}
 // Created by \`cn on omp\`; removed by \`cn off omp\`. Do not edit -- regenerated on enable.
 // omp (Oh My Pi) loads extension modules instead of config-file hooks, so this
-// file forwards the "agent finished" event to code-notify's notifier.
+// file forwards lifecycle events to code-notify's notifier.
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 const NOTIFIER = "${notify_script}";
+const EVENTS_FILE = process.env.CODE_NOTIFY_OMP_EVENTS_FILE || join(homedir(), ".claude", "notifications", "events-omp");
+const ALL_EVENTS = ["stop", "error", "approval", "subagent"];
+const DEFAULT_EVENTS = ["stop", "error", "approval"];
+
+// The notifier also filters, but checking here avoids spawning a process for
+// events the user turned off. A missing file means defaults; an empty file
+// means every event is off.
+function enabledEvents() {
+  let raw;
+  try {
+    raw = readFileSync(EVENTS_FILE, "utf8");
+  } catch (err) {
+    return new Set(DEFAULT_EVENTS);
+  }
+  const events = new Set();
+  for (const part of raw.split(/[|,\s]+/)) {
+    const event = part.trim().toLowerCase();
+    if (ALL_EVENTS.includes(event)) events.add(event);
+  }
+  return events;
+}
 
 export default function codeNotify(pi) {
-  // Headless sessions and subagents stay quiet unless OMP_NOTIFY_ALL=1.
-  const shouldNotify = (ctx) =>
-    process.env.OMP_NOTIFY_ALL === "1" || (ctx.hasUI && ctx.agent?.kind !== "sub");
-
   const runNotifier = async (args, ctx) => {
     try {
       // The notifier derives the project from cwd, keeping the notification global
@@ -1638,26 +1662,35 @@ export default function codeNotify(pi) {
   };
 
   pi.on("agent_end", async (event, ctx) => {
-    if (!shouldNotify(ctx)) return;
-    // Report the raw stop reason; the notifier maps it to success/error so the
-    // decision lives in one place across platforms. Scan back to the last
-    // assistant turn: the array can end in a tool-result or custom message.
+    const allowed = enabledEvents();
+    const isSubagent = ctx.agent?.kind === "sub";
+    const notifyAll = process.env.OMP_NOTIFY_ALL === "1";
+    if (isSubagent) {
+      // Subagents are opt-in: config or the legacy OMP_NOTIFY_ALL switch.
+      if (!allowed.has("subagent") && !notifyAll) return;
+    } else if (!ctx.hasUI && !notifyAll) {
+      return;
+    }
+
+    // Report the raw stop reason; the notifier maps it to success/error.
     const messages = Array.isArray(event?.messages) ? event.messages : [];
     let reason;
     for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i] && messages[i].role === "assistant") { reason = messages[i].stopReason; break; }
     }
-    if (ctx.agent?.kind === "sub") {
+    if (isSubagent) {
       await runNotifier(["omp", "subagent_end"], ctx);
     } else {
+      const category = (reason === "error" || reason === "aborted" || reason === "length") ? "error" : "stop";
+      if (!allowed.has(category)) return;
       await runNotifier(["omp", "agent_end", reason || "stop"], ctx);
     }
   });
 
-  // omp emits approval events only when an extension subscribes. This fires when
-  // a tool call waits for the interactive approval gate.
+  // omp emits approval events only when an extension subscribes.
   pi.on("tool_approval_requested", async (_event, ctx) => {
-    if (!shouldNotify(ctx)) return;
+    if (!enabledEvents().has("approval")) return;
+    if (!ctx.hasUI && process.env.OMP_NOTIFY_ALL !== "1") return;
     await runNotifier(["omp", "approval"], ctx);
   });
 }

@@ -306,6 +306,39 @@ jobs:
         Remove-Item "$env:USERPROFILE\.claude\notifications\disabled.omp" -Force
         Write-Host "OK: omp notifier mapping, rate limit, and mute" -ForegroundColor Green
 
+        # Event switches: file, CLI, and notifier filtering.
+        $eventsFile = "$env:USERPROFILE\.claude\notifications\events-omp"
+        Remove-Item $eventsFile -Force -ErrorAction SilentlyContinue
+        $alerts = & $cn alerts omp 6>&1 | Out-String
+        if ($alerts -notmatch 'Current: stop\|error\|approval') { throw "unexpected default omp events`n$alerts" }
+
+        & $cn alerts omp off approval 6>&1 | Out-Null
+        if ((Get-Content $eventsFile -Raw).Trim() -ne 'stop|error') { throw "cn alerts omp off did not persist stop|error" }
+
+        $env:CODE_NOTIFY_NOTIFICATION_RATE_LIMIT_SECONDS = "0"
+        Remove-Item $log -Force -ErrorAction SilentlyContinue
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify omp approval
+        if ((Test-Path $log) -and ((Get-Content $log -Raw) -match 'needs your input')) { throw "disabled approval still notified" }
+
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify omp agent_end stop
+        if (-not (Test-Path $log) -or (Get-Content $log -Raw) -notmatch 'completed the task') { throw "enabled stop did not notify while approval was off" }
+
+        & $cn alerts omp on approval 6>&1 | Out-Null
+        Remove-Item $log -Force -ErrorAction SilentlyContinue
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify omp approval
+        if ((Get-Content $log -Raw) -notmatch 'needs your input') { throw "re-enabled approval did not notify" }
+
+        & $cn alerts omp reset 6>&1 | Out-Null
+        if (Test-Path $eventsFile) { throw "cn alerts omp reset did not remove the config file" }
+        Write-Host "OK: omp event switches" -ForegroundColor Green
+
+        # `cn off omp` stays idempotent and keeps the mute file when the extension is gone.
+        & $cn off omp 6>&1 | Out-Null
+        if (-not (Test-Path "$env:USERPROFILE\.claude\notifications\disabled.omp")) {
+          throw "repeated cn off omp removed the mute file"
+        }
+        Remove-Item "$env:USERPROFILE\.claude\notifications\disabled.omp" -Force
+
     - name: Test Claude alert configuration
       run: |
         $cn = "$env:USERPROFILE\.code-notify\bin\cn.ps1"

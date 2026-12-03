@@ -16,6 +16,8 @@ Codex currently exposes completion notifications through its `notify` hook. Appr
 
 omp exposes completion and tool-approval events through its extension API. Code-Notify wires both on macOS, Linux, and native Windows; idle prompts are not part of omp's event surface, and approval notifications only fire when omp's approval mode actually prompts (not under `yolo`).
 
+Toggle omp's four notification events with `cn alerts omp [on|off <event>|reset]` (`stop`, `error`, `approval`, `subagent`). The switches are stored in `~/.claude/notifications/events-omp`; the default is `stop|error|approval`, and changes apply to running omp sessions without regenerating the extension.
+
 Supported upgrade paths also repair stale `claude-notify`-style Claude hooks automatically when they are detected.
 
 ## For AI Coding Agents

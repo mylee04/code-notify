@@ -5,13 +5,22 @@
 // Usage: node tests/omp-extension-harness.mjs <extension.js> [bash|windows]
 
 import { pathToFileURL } from "node:url";
-import { resolve, basename } from "node:path";
+import { resolve, basename, join } from "node:path";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 const [extensionPath, platform = "bash"] = process.argv.slice(2);
 if (!extensionPath) {
   console.error("usage: node tests/omp-extension-harness.mjs <extension.js> [bash|windows]");
   process.exit(2);
 }
+
+// The extension reads this per event, so the harness can toggle events live.
+const eventsDir = mkdtempSync(join(tmpdir(), "code-notify-omp-"));
+const eventsFile = join(eventsDir, "events-omp");
+process.env.CODE_NOTIFY_OMP_EVENTS_FILE = eventsFile;
+const writeEvents = (content) => writeFileSync(eventsFile, content, "utf8");
+const clearEvents = () => rmSync(eventsFile, { force: true });
 
 const mod = await import(pathToFileURL(resolve(extensionPath)).href);
 if (typeof mod.default !== "function") {
@@ -147,11 +156,58 @@ try {
   await invoke("tool_approval_requested", {}, mainCtx({ hasUI: false }));
   expectNoCall("headless approval");
 
+  // A present file defines the enabled set exactly.
+  writeEvents("error");
+  reset();
+  await invoke("agent_end", { messages: [] }, mainCtx());
+  expectNoCall("stop disabled by events file");
+
+  reset();
+  await invoke("agent_end", { messages: [{ role: "assistant", stopReason: "error" }] }, mainCtx());
+  expectCall(["omp", "agent_end", "error"], "error enabled by events file");
+
+  reset();
+  await invoke("tool_approval_requested", {}, mainCtx());
+  expectNoCall("approval disabled by events file");
+
+  reset();
+  await invoke("agent_end", { messages: [] }, subCtx());
+  expectNoCall("subagent disabled by events file");
+
+  writeEvents("stop|error|approval|subagent");
+  reset();
+  await invoke("agent_end", { messages: [] }, subCtx());
+  expectCall(["omp", "subagent_end"], "subagent enabled by events file");
+
+  // Unknown entries are ignored; an empty file means everything is off.
+  writeEvents("bogus|approval");
+  reset();
+  await invoke("tool_approval_requested", {}, mainCtx());
+  expectCall(["omp", "approval"], "unknown events ignored");
+
+  writeEvents("");
+  reset();
+  await invoke("agent_end", { messages: [] }, mainCtx());
+  expectNoCall("empty events file disables stop");
+
+  process.env.OMP_NOTIFY_ALL = "1";
+  reset();
+  await invoke("agent_end", { messages: [] }, mainCtx({ hasUI: false }));
+  expectNoCall("empty events file filters headless stop");
+  delete process.env.OMP_NOTIFY_ALL;
+
+  clearEvents();
+  reset();
+  await invoke("agent_end", { messages: [] }, mainCtx());
+  expectCall(["omp", "agent_end", "stop"], "defaults restored after removing the file");
+
   throwNext = true;
   reset();
   await invoke("agent_end", { messages: [] }, mainCtx());
 } finally {
   delete process.env.OMP_NOTIFY_ALL;
+  delete process.env.CODE_NOTIFY_OMP_EVENTS_FILE;
+  rmSync(eventsDir, { recursive: true, force: true });
 }
 
 console.log("HARNESS OK");

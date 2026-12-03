@@ -13,6 +13,7 @@ RAW_ARG3="${3:-}"
 # Source shared utilities
 NOTIFIER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$NOTIFIER_DIR/../utils/detect.sh"
+source "$NOTIFIER_DIR/../utils/omp-events.sh"
 source "$NOTIFIER_DIR/../utils/voice.sh"
 source "$NOTIFIER_DIR/../utils/sound.sh"
 source "$NOTIFIER_DIR/../utils/channels.sh"
@@ -200,6 +201,20 @@ else
     # Read hook data from stdin (Claude Code passes JSON with hook context)
     if [[ ! -t 0 ]]; then
         HOOK_DATA=$(cat 2>/dev/null || true)
+    fi
+fi
+
+# omp event switches: drop disabled categories before any delivery work.
+if [[ "$TOOL_NAME" == "omp" ]]; then
+    OMP_EVENT_CATEGORY=""
+    case "$HOOK_TYPE" in
+        "stop") OMP_EVENT_CATEGORY="stop" ;;
+        "error") OMP_EVENT_CATEGORY="error" ;;
+        "notification") [[ "${OMP_SUBTYPE:-}" == "approval" ]] && OMP_EVENT_CATEGORY="approval" ;;
+        "SubagentStop") OMP_EVENT_CATEGORY="subagent" ;;
+    esac
+    if [[ -n "$OMP_EVENT_CATEGORY" ]] && ! omp_event_is_enabled "$OMP_EVENT_CATEGORY"; then
+        exit 0
     fi
 fi
 

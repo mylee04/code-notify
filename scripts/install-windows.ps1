@@ -136,6 +136,9 @@ $script:OmpExtensionsDir = "$script:OmpHome\agent\extensions"
 $script:OmpExtensionFile = "$script:OmpExtensionsDir\code-notify.js"
 $script:OmpExtensionMarker = "code-notify: managed omp extension"
 $script:OmpExeFallback = "$env:LOCALAPPDATA\omp\omp.exe"
+$script:OmpEventsFile = if ($env:CODE_NOTIFY_OMP_EVENTS_FILE) { $env:CODE_NOTIFY_OMP_EVENTS_FILE } else { "$script:NotificationsDir\events-omp" }
+$script:OmpEventTypes = @("stop", "error", "approval", "subagent")
+$script:OmpDefaultEvents = @("stop", "error", "approval")
 
 # Helper functions for colored output
 function Write-Success { param([string]$Message) Write-Host "[OK] $Message" -ForegroundColor Green }
@@ -175,6 +178,117 @@ function Test-OmpExtensionManaged {
     return [bool]($content -and $content.Contains($script:OmpExtensionMarker))
 }
 
+function Get-OmpEventsPath {
+    if ($env:CODE_NOTIFY_OMP_EVENTS_FILE) {
+        return $env:CODE_NOTIFY_OMP_EVENTS_FILE
+    }
+
+    return $script:OmpEventsFile
+}
+
+function Get-OmpEvents {
+    $path = Get-OmpEventsPath
+
+    if (-not (Test-Path $path)) {
+        return $script:OmpDefaultEvents
+    }
+
+    $raw = Get-Content $path -Raw -ErrorAction SilentlyContinue
+    $enabled = @(([string]$raw) -split '[|,\s]+' | ForEach-Object {
+        $_.Trim().ToLowerInvariant()
+    } | Where-Object {
+        $_ -in $script:OmpEventTypes
+    } | Select-Object -Unique)
+
+    return @($script:OmpEventTypes | Where-Object { $enabled -contains $_ })
+}
+
+function Set-OmpEvents {
+    param([string[]]$Events)
+
+    $ordered = @($script:OmpEventTypes | Where-Object { $Events -contains $_ })
+    $path = Get-OmpEventsPath
+    New-Item -ItemType Directory -Path (Split-Path $path) -Force | Out-Null
+    ($ordered -join '|') | Set-Content $path -Encoding ASCII
+}
+
+function Test-OmpEventEnabled {
+    param([string]$Event)
+
+    return ((Get-OmpEvents) -contains $Event)
+}
+
+function Show-OmpAlertsStatus {
+    $events = @(Get-OmpEvents)
+    Write-Host "`n[!] omp Event Types" -ForegroundColor Cyan
+    Write-Host ""
+    Write-Host "  Current: $(if ($events.Count) { $events -join '|' } else { 'none' })"
+    Write-Host ""
+
+    $descriptions = @{
+        stop = "task completed successfully"
+        error = "task ended with an error"
+        approval = "tool call is waiting for approval"
+        subagent = "subagent finished"
+    }
+
+    foreach ($event in $script:OmpEventTypes) {
+        if ($events -contains $event) {
+            Write-Host "    [x] $event - $($descriptions[$event])" -ForegroundColor Green
+        } else {
+            Write-Host "    [-] $event - $($descriptions[$event])" -ForegroundColor DarkGray
+        }
+    }
+
+    Write-Host ""
+    Write-Host "  Config: $(Get-OmpEventsPath)" -ForegroundColor Gray
+    Write-Host "  Reset:  cn alerts omp reset" -ForegroundColor Gray
+}
+
+function Invoke-OmpAlertsCommand {
+    param([string[]]$EventArguments = @())
+
+    $sub = if ($EventArguments.Count -gt 0 -and $EventArguments[0]) { $EventArguments[0].ToLowerInvariant() } else { "status" }
+    $event = if ($EventArguments.Count -gt 1) { $EventArguments[1].ToLowerInvariant() } else { "" }
+
+    switch ($sub) {
+        "status" { Show-OmpAlertsStatus }
+        "on" {
+            if ($event -notin $script:OmpEventTypes) {
+                Write-Host "[X] Choose an omp event: $($script:OmpEventTypes -join ', ')" -ForegroundColor Red
+                return
+            }
+            $events = @(Get-OmpEvents)
+            if ($events -notcontains $event) { $events += $event }
+            Set-OmpEvents -Events $events
+            Write-Success "omp $event notifications ENABLED"
+            Show-OmpAlertsStatus
+        }
+        "off" {
+            if ($event -notin $script:OmpEventTypes) {
+                Write-Host "[X] Choose an omp event: $($script:OmpEventTypes -join ', ')" -ForegroundColor Red
+                return
+            }
+            $events = @(Get-OmpEvents)
+            Set-OmpEvents -Events @($events | Where-Object { $_ -ne $event })
+            Write-Success "omp $event notifications DISABLED"
+            Show-OmpAlertsStatus
+        }
+        "reset" {
+            Remove-Item (Get-OmpEventsPath) -Force -ErrorAction SilentlyContinue
+            Write-Success "omp event types reset to default (stop|error|approval)"
+        }
+        "help" {
+            Write-Host "Usage: cn alerts omp [on|off <event>|reset]"
+            Write-Host "Events: $($script:OmpEventTypes -join ', ')"
+        }
+        default {
+            Write-Host "[X] Unknown omp alerts command: $sub" -ForegroundColor Red
+            Show-OmpAlertsStatus
+        }
+    }
+}
+
 # omp loads extension modules, so enabling writes a managed JS file that forwards
 # lifecycle events to notify.ps1. The Windows installer is distributed standalone,
 # so this template stays inline instead of reading a repo file.
@@ -187,14 +301,33 @@ function Get-OmpExtensionContent {
         '// Created by `cn on omp`; removed by `cn off omp`. Do not edit -- regenerated on enable.',
         '// omp (Oh My Pi) loads extension modules instead of config-file hooks, so this',
         '// file forwards omp lifecycle events to the code-notify PowerShell notifier.',
+        'import { readFileSync } from "node:fs";',
+        'import { homedir } from "node:os";',
+        'import { join } from "node:path";',
+        '',
         'const NOTIFIER = "__NOTIFY_SCRIPT__";',
         'const POWERSHELL = "powershell.exe";',
+        'const EVENTS_FILE = process.env.CODE_NOTIFY_OMP_EVENTS_FILE || join(homedir(), ".claude", "notifications", "events-omp");',
+        'const ALL_EVENTS = ["stop", "error", "approval", "subagent"];',
+        'const DEFAULT_EVENTS = ["stop", "error", "approval"];',
+        '',
+        '// A missing file means defaults; an empty file means every event is off.',
+        'function enabledEvents() {',
+        '  let raw;',
+        '  try {',
+        '    raw = readFileSync(EVENTS_FILE, "utf8");',
+        '  } catch (err) {',
+        '    return new Set(DEFAULT_EVENTS);',
+        '  }',
+        '  const events = new Set();',
+        '  for (const part of raw.split(/[|,\s]+/)) {',
+        '    const event = part.trim().toLowerCase();',
+        '    if (ALL_EVENTS.includes(event)) events.add(event);',
+        '  }',
+        '  return events;',
+        '}',
         '',
         'export default function codeNotify(pi) {',
-        '  // Headless sessions and subagents stay quiet unless OMP_NOTIFY_ALL=1.',
-        '  const shouldNotify = (ctx) =>',
-        '    process.env.OMP_NOTIFY_ALL === "1" || (ctx.hasUI && ctx.agent?.kind !== "sub");',
-        '',
         '  const runNotifier = async (args, ctx) => {',
         '    try {',
         '      await pi.exec(POWERSHELL, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", NOTIFIER, "omp", ...args], { timeout: 15000, cwd: ctx.cwd || undefined });',
@@ -205,23 +338,33 @@ function Get-OmpExtensionContent {
         '  };',
         '',
         '  pi.on("agent_end", async (event, ctx) => {',
-        '    if (!shouldNotify(ctx)) return;',
+        '    const allowed = enabledEvents();',
+        '    const isSubagent = ctx.agent?.kind === "sub";',
+        '    const notifyAll = process.env.OMP_NOTIFY_ALL === "1";',
+        '    if (isSubagent) {',
+        '      if (!allowed.has("subagent") && !notifyAll) return;',
+        '    } else if (!ctx.hasUI && !notifyAll) {',
+        '      return;',
+        '    }',
         '    // Report the raw stop reason; notify.ps1 maps it to success/error.',
         '    const messages = Array.isArray(event?.messages) ? event.messages : [];',
         '    let reason;',
         '    for (let i = messages.length - 1; i >= 0; i--) {',
         '      if (messages[i] && messages[i].role === "assistant") { reason = messages[i].stopReason; break; }',
         '    }',
-        '    if (ctx.agent?.kind === "sub") {',
+        '    if (isSubagent) {',
         '      await runNotifier(["subagent_end"], ctx);',
         '    } else {',
+        '      const category = (reason === "error" || reason === "aborted" || reason === "length") ? "error" : "stop";',
+        '      if (!allowed.has(category)) return;',
         '      await runNotifier(["agent_end", reason || "stop"], ctx);',
         '    }',
         '  });',
         '',
         '  // omp emits this event only when an extension subscribes.',
         '  pi.on("tool_approval_requested", async (_event, ctx) => {',
-        '    if (!shouldNotify(ctx)) return;',
+        '    if (!enabledEvents().has("approval")) return;',
+        '    if (!ctx.hasUI && process.env.OMP_NOTIFY_ALL !== "1") return;',
         '    await runNotifier(["approval"], ctx);',
         '  });',
         '}'
@@ -1288,6 +1431,11 @@ function Show-Status {
                 default { $script:SettingsFile }
             }
 
+            if ($currentTool -eq "omp") {
+                $ompEvents = @(Get-OmpEvents)
+                Write-Host "     Events: $(if ($ompEvents.Count) { $ompEvents -join '|' } else { 'none' })" -ForegroundColor Gray
+            }
+
             if (Test-NotificationsEnabled -Tool $currentTool) {
                 Write-Host "[*] $displayName notifications: ENABLED" -ForegroundColor Green
                 Write-Host "    Config: $configPath" -ForegroundColor Gray
@@ -2083,6 +2231,8 @@ EXAMPLES:
     cn channels status
     cn usage status
     cn usage setup
+    cn alerts omp             # Show omp event switches
+    cn alerts omp off approval # Stop omp approval notifications
     cn sound on               # Enable notification sounds
     cn sound set C:\sounds\ding.wav  # Use custom sound
 
@@ -2174,7 +2324,11 @@ function Invoke-CodeNotify {
             Invoke-ChannelsCommand -SubCommand ($(if ($SubCommand) { $SubCommand } else { "status" })) -Args $Args
         }
         "alerts" {
-            Invoke-ClaudeAlertsCommand -Action $SubCommand -AlertType ($Args | Select-Object -First 1)
+            if ($SubCommand -eq "omp") {
+                Invoke-OmpAlertsCommand -EventArguments $Args
+            } else {
+                Invoke-ClaudeAlertsCommand -Action $SubCommand -AlertType ($Args | Select-Object -First 1)
+            }
         }
         "usage" {
             Invoke-UsageCommand -SubCommand ($(if ($SubCommand) { $SubCommand } else { "status" })) -Args $Args
@@ -2347,6 +2501,7 @@ if ($HookType -eq "codex") {
 }
 
 $OmpSubtype = ""
+$OmpEventCategory = ""
 if ($HookType -eq "omp") {
     # omp extension contract: notify.ps1 omp <event> [detail]
     $OmpEvent = $ToolName
@@ -2356,16 +2511,43 @@ if ($HookType -eq "omp") {
     if ($OmpEvent -eq "agent_end") {
         if (@("error", "aborted", "length") -contains $OmpDetail) {
             $HookType = "error"
+            $OmpEventCategory = "error"
         } else {
             $HookType = "stop"
+            $OmpEventCategory = "stop"
         }
     } elseif ($OmpEvent -eq "approval") {
         $HookType = "notification"
         $OmpSubtype = "approval"
+        $OmpEventCategory = "approval"
     } elseif ($OmpEvent -eq "subagent_end") {
         $HookType = "SubagentStop"
+        $OmpEventCategory = "subagent"
     } else {
         $HookType = if ($OmpEvent) { $OmpEvent } else { "stop" }
+    }
+}
+
+# omp event switches: drop disabled categories before any delivery work.
+if ($OmpEventCategory) {
+    $OmpEventsFile = if ($env:CODE_NOTIFY_OMP_EVENTS_FILE) {
+        $env:CODE_NOTIFY_OMP_EVENTS_FILE
+    } else {
+        Join-Path "$ClaudeHome\notifications" "events-omp"
+    }
+
+    $OmpAllowedEvents = @("stop", "error", "approval")
+    if (Test-Path $OmpEventsFile) {
+        $OmpRaw = Get-Content $OmpEventsFile -Raw -ErrorAction SilentlyContinue
+        $OmpAllowedEvents = @(([string]$OmpRaw) -split '[|,\s]+' | ForEach-Object {
+            $_.Trim().ToLowerInvariant()
+        } | Where-Object {
+            $_ -in @("stop", "error", "approval", "subagent")
+        } | Select-Object -Unique)
+    }
+
+    if ($OmpAllowedEvents -notcontains $OmpEventCategory) {
+        exit 0
     }
 }
 

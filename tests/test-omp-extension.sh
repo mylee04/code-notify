@@ -5,6 +5,8 @@
 #   - `enable` writes a valid managed extension module forwarding raw events
 #   - the generated extension's runtime contract (notifier.sh omp <event> [detail])
 #   - notifier mapping for completion, error, approval, and subagent events
+#   - event switches (stop/error/approval/subagent): defaults, add/remove, reset
+#   - notifier and extension both honor the event switches
 #   - `disable` removes only the managed file, preserving user-owned ones
 #   - global kill switch suppresses omp notifications
 #   - `enable` refuses to overwrite a non-managed extension file
@@ -80,6 +82,8 @@ grep -q 'pi.on("tool_approval_requested"' "$ext_file" || fail "extension does no
 grep -q '"omp", "agent_end"' "$ext_file" || fail "extension does not forward agent_end events"
 grep -q '"omp", "approval"' "$ext_file" || fail "extension does not forward approval events"
 grep -q '"omp", "subagent_end"' "$ext_file" || fail "extension does not forward subagent events"
+grep -q 'import { readFileSync }' "$ext_file" || fail "extension does not read the event config"
+grep -q 'enabledEvents' "$ext_file" || fail "extension does not implement event switches"
 grep -q "$NOTIFIER" "$ext_file" || fail "extension does not embed the resolved notifier path"
 is_omp_enabled || fail "is_omp_enabled returned false after enable"
 
@@ -91,6 +95,21 @@ enable_omp_hooks || fail "enable_omp_hooks failed to regenerate a stale extensio
 grep -q "$OMP_EXTENSION_VERSION_MARKER" "$ext_file" || fail "regenerated extension is missing the v2 marker"
 is_omp_enabled || fail "is_omp_enabled returned false after regeneration"
 pass "stale managed extension is regenerated"
+
+# 2c. Event switches: defaults, add/remove, and reset.
+[[ "$(get_omp_events)" == "stop|error|approval" ]] || fail "unexpected default omp events: $(get_omp_events)"
+omp_event_is_enabled "subagent" && fail "subagent must be off by default"
+disable_omp_event "approval"
+[[ "$(get_omp_events)" == "stop|error" ]] || fail "disable_omp_event did not remove approval"
+omp_event_is_enabled "approval" && fail "approval still enabled after disable"
+enable_omp_event "approval"
+[[ "$(get_omp_events)" == "stop|error|approval" ]] || fail "enable_omp_event did not restore approval"
+set_omp_events "bogus|subagent|approval"
+[[ "$(get_omp_events)" == "approval|subagent" ]] || fail "event normalization did not filter/reorder: $(get_omp_events)"
+reset_omp_events
+[[ ! -f "$OMP_EVENTS_FILE" ]] || fail "reset_omp_events left the config file behind"
+[[ "$(get_omp_events)" == "stop|error|approval" ]] || fail "defaults not restored after reset"
+pass "omp event switches default, add, remove, normalize, and reset"
 
 # JS validity check: copy to .mjs so Node parses it as ESM regardless of version.
 if command -v node >/dev/null 2>&1; then
@@ -138,9 +157,11 @@ grep -q "\[omp\] \[demo\] omp needs your input" "$notifier_log" || fail "omp app
 pass "notifier maps omp approvals"
 
 > "$notifier_log"
+set_omp_events "stop|error|approval|subagent"
 run_notifier omp subagent_end
 grep -q "\[omp\] \[demo\] omp subagent completed" "$notifier_log" || fail "omp subagent_end did not produce a subagent notification"
 pass "notifier maps omp subagent completions"
+reset_omp_events
 
 # 3b. Kill-switch suppresses omp notifications (P1 regression test).
 # The stop reason is arg3, so this also guards the project-scope exclusion.
@@ -168,6 +189,22 @@ grep -q "\[omp\] \[demo\] omp completed the task" "$notifier_log" || fail "legac
 run_notifier error omp
 grep -q "\[omp\] \[demo\] An error occurred in omp" "$notifier_log" || fail "legacy 'error omp' no longer renders an error notification"
 pass "legacy stop/error omp invocations still work"
+
+# 3e. Event switches also filter direct/legacy notifier calls, not just the extension.
+set_omp_events "error"
+> "$notifier_log"
+run_notifier omp agent_end stop
+[[ ! -s "$notifier_log" ]] || fail "disabled stop still produced a notification"
+
+> "$notifier_log"
+run_notifier stop omp
+[[ ! -s "$notifier_log" ]] || fail "legacy stop ignored the omp event switch"
+
+> "$notifier_log"
+run_notifier omp agent_end error
+grep -q "\[omp\] \[demo\] An error occurred in omp" "$notifier_log" || fail "enabled error did not notify while other events were off"
+reset_omp_events
+pass "notifier honors omp event switches for direct and legacy calls"
 
 # 4. Disable removes the managed file.
 enable_omp_hooks || fail "enable_omp_hooks failed"
