@@ -157,7 +157,8 @@ npm packages are published with GitHub Actions Trusted Publisher and npm provena
 | `cn update check`    | Check the latest release and show the update command |
 | `cn click-through`   | Show current macOS click-through mappings    |
 | `cn click-through add <app>` | Add a macOS click-through mapping    |
-| `cn alerts`          | Configure which events trigger notifications (Claude Notification types only on native Windows) |
+| `cn alerts`          | Configure which events trigger notifications (Claude types; omp via `cn alerts omp`) |
+| `cn alerts omp`      | Show or toggle omp event notifications (`stop`, `error`, `approval`, `subagent`) |
 | `cn channels`        | Configure Slack/Discord delivery channels    |
 | `cn usage`           | Configure Codex/Claude usage alerts          |
 | `cn lang <en\|zh>`   | Set notification language (English default)  |
@@ -196,7 +197,18 @@ For Codex, Code-Notify configures `notify = ["/absolute/path/to/notifier.sh", "c
 Codex currently exposes completion events through `notify`; approval and `request_permissions` prompts do not currently arrive through this hook.
 On macOS, when a Codex session runs through T3 Code, Code-Notify uses the payload's `thread-id` to resolve the matching title from T3 Code's local state. If T3 Code is unavailable or no matching thread exists, it falls back to the workspace name.
 
-For omp, Code-Notify writes a small managed extension module to `~/.omp/agent/extensions/code-notify.js`, because omp loads extension modules instead of reading hook commands from a config file. The extension forwards omp's `agent_end` event to the same `notifier.sh`, so sound, voice, Slack/Discord channels, click-through, the global mute switch, and rate limiting all work unchanged. Like Codex, omp currently exposes completion events; approval and idle prompts are not yet wired.
+For omp, Code-Notify writes a small managed extension module to `~/.omp/agent/extensions/code-notify.js`, because omp loads extension modules instead of reading hook commands from a config file. The extension forwards omp's `agent_end` and `tool_approval_requested` events to the same notifier, so sound, voice, Slack/Discord channels, click-through, the global mute switch, and rate limiting all work unchanged. Completion notifications cover the main interactive session; set `OMP_NOTIFY_ALL=1` to include subagent sessions. Approval notifications fire when a tool call waits for omp's approval gate, so they stay silent under `approvalMode: yolo`. omp does not expose idle prompts. Native Windows uses the same extension module and calls the PowerShell notifier; `cn on omp` and `cn off omp` manage it there too.
+
+omp event notifications can be toggled without restarting the session:
+
+```bash
+cn alerts omp                    # Show the four event switches
+cn alerts omp off approval       # Keep completion/error notifications only
+cn alerts omp on subagent        # Include subagent completions
+cn alerts omp reset              # Back to stop|error|approval (subagent off)
+```
+
+The switches live in `~/.claude/notifications/events-omp`; a missing file means the default `stop|error|approval`, and an empty file disables every event. `OMP_NOTIFY_ALL=1` still forces headless and subagent sessions through for debugging.
 
 When enabled, it adds hooks that call the notification script when tasks complete:
 

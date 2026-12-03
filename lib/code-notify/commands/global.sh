@@ -618,7 +618,9 @@ show_status() {
         if is_tool_enabled "omp"; then
             show_configured_tool_status omp omp
             echo "     Config: $OMP_EXTENSION_FILE"
-            echo "     Events: completion via agent_end extension"
+            local omp_events
+            omp_events="$(get_omp_events)"
+            echo "     Events: ${omp_events:-none}"
         else
             echo "  ${MUTE} omp: ${DIM}DISABLED${RESET}"
         fi
@@ -1022,11 +1024,98 @@ show_voice_status() {
 # Alert Types Management
 # ============================================
 
+# Handle omp notification event switches.
+# Usage: cn alerts omp [on|off <event>|reset]
+handle_omp_alerts_command() {
+    local subcommand="${1:-status}"
+    local event="${2:-}"
+
+    case "$subcommand" in
+        "status"|"")
+            show_omp_alerts_status
+            ;;
+        "on"|"off")
+            event="$(printf '%s' "$event" | tr '[:upper:]' '[:lower:]')"
+            if [[ -z "$event" ]]; then
+                error "Please specify an omp event: stop, error, approval, subagent"
+                return 1
+            fi
+            case " stop error approval subagent " in
+                *" $event "*) ;;
+                *)
+                    error "Unknown omp event: $event"
+                    info "Available: stop, error, approval, subagent"
+                    return 1
+                    ;;
+            esac
+
+            if [[ "$subcommand" == "on" ]]; then
+                enable_omp_event "$event"
+                success "omp $event notifications ENABLED"
+            else
+                disable_omp_event "$event"
+                success "omp $event notifications DISABLED"
+            fi
+            echo ""
+            show_omp_alerts_status
+            ;;
+        "reset")
+            reset_omp_events
+            success "omp event types reset to default (stop|error|approval)"
+            ;;
+        "help"|"-h"|"--help")
+            echo "Usage: cn alerts omp [on|off <event>|reset]"
+            echo "Events: stop, error, approval, subagent"
+            ;;
+        *)
+            error "Unknown omp alerts command: $subcommand"
+            show_omp_alerts_status
+            return 1
+            ;;
+    esac
+}
+
+show_omp_alerts_status() {
+    local current event description
+
+    current="$(get_omp_events)"
+
+    header "omp Event Types"
+    echo ""
+    echo "  Current: ${CYAN}${current:-none}${RESET}"
+    echo ""
+
+    for event in stop error approval subagent; do
+        case "$event" in
+            stop) description="task completed successfully" ;;
+            error) description="task ended with an error" ;;
+            approval) description="tool call is waiting for approval" ;;
+            subagent) description="subagent finished" ;;
+        esac
+
+        if omp_event_is_enabled "$event"; then
+            echo "    ${CHECK_MARK} ${GREEN}$event${RESET} - $description"
+        else
+            echo "    ${MUTE} ${DIM}$event${RESET} - $description"
+        fi
+    done
+
+    echo ""
+    info "Config: $OMP_EVENTS_FILE"
+    info "Reset:  cn alerts omp reset"
+}
+
 # Handle alerts commands
 # Usage: cn alerts, cn alerts add <type>, cn alerts remove <type>, cn alerts reset
 handle_alerts_command() {
     local subcommand="${1:-}"
     local type="${2:-}"
+
+    if [[ "$subcommand" == "omp" ]]; then
+        shift
+        handle_omp_alerts_command "$@"
+        return
+    fi
 
     case "$subcommand" in
         "")

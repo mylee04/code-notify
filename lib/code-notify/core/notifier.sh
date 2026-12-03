@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Core notification functionality for Code-Notify
-# Supports: Claude Code, Codex, Gemini CLI
+# Supports: Claude Code, Codex, Gemini CLI, Oh My Pi (omp)
 
 # Get arguments:
 #   Claude/Gemini: notify.sh <hook_type> <tool_name> [project_name]
@@ -13,6 +13,7 @@ RAW_ARG3="${3:-}"
 # Source shared utilities
 NOTIFIER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$NOTIFIER_DIR/../utils/detect.sh"
+source "$NOTIFIER_DIR/../utils/omp-events.sh"
 source "$NOTIFIER_DIR/../utils/voice.sh"
 source "$NOTIFIER_DIR/../utils/sound.sh"
 source "$NOTIFIER_DIR/../utils/channels.sh"
@@ -163,7 +164,32 @@ PY
 }
 
 HOOK_DATA=""
-if [[ "$RAW_ARG1" == "codex" ]]; then
+OMP_SUBTYPE=""
+if [[ "$RAW_ARG1" == "omp" ]]; then
+    # omp extension contract: notifier.sh omp <event> [detail]
+    # The generated extension forwards raw events; hook-type mapping lives here so
+    # the bash and PowerShell notifiers share one decision point.
+    TOOL_NAME="omp"
+    PROJECT_NAME="$(basename "$PWD")"
+    case "${RAW_ARG2:-agent_end}" in
+        "agent_end")
+            case "$RAW_ARG3" in
+                "error"|"aborted"|"length") HOOK_TYPE="error" ;;
+                *) HOOK_TYPE="stop" ;;
+            esac
+            ;;
+        "approval")
+            HOOK_TYPE="notification"
+            OMP_SUBTYPE="approval"
+            ;;
+        "subagent_end")
+            HOOK_TYPE="SubagentStop"
+            ;;
+        *)
+            HOOK_TYPE="${RAW_ARG2:-stop}"
+            ;;
+    esac
+elif [[ "$RAW_ARG1" == "codex" ]]; then
     TOOL_NAME="codex"
     HOOK_DATA="$RAW_ARG2"
     HOOK_TYPE=$(get_codex_hook_type)
@@ -176,6 +202,20 @@ else
     # Read hook data from stdin (Claude Code passes JSON with hook context)
     if [[ ! -t 0 ]]; then
         HOOK_DATA=$(cat 2>/dev/null || true)
+    fi
+fi
+
+# omp event switches: drop disabled categories before any delivery work.
+if [[ "$TOOL_NAME" == "omp" ]]; then
+    OMP_EVENT_CATEGORY=""
+    case "$HOOK_TYPE" in
+        "stop") OMP_EVENT_CATEGORY="stop" ;;
+        "error") OMP_EVENT_CATEGORY="error" ;;
+        "notification") [[ "${OMP_SUBTYPE:-}" == "approval" ]] && OMP_EVENT_CATEGORY="approval" ;;
+        "SubagentStop") OMP_EVENT_CATEGORY="subagent" ;;
+    esac
+    if [[ -n "$OMP_EVENT_CATEGORY" ]] && ! omp_event_is_enabled "$OMP_EVENT_CATEGORY"; then
+        exit 0
     fi
 fi
 
@@ -217,6 +257,11 @@ get_legacy_rate_limit_file() {
 }
 
 get_notification_subtype() {
+    if [[ -n "${OMP_SUBTYPE:-}" ]]; then
+        printf '%s\n' "$OMP_SUBTYPE"
+        return 0
+    fi
+
     if [[ "$HOOK_DATA" == *"idle_prompt"* ]]; then
         printf '%s\n' "idle_prompt"
         return 0
@@ -304,7 +349,8 @@ is_project_scoped_notification() {
         return 0
     fi
 
-    if [[ "$RAW_ARG1" != "codex" ]] && [[ -n "$RAW_ARG3" ]]; then
+    # omp's third argument is the stop reason, not a project name.
+    if [[ "$RAW_ARG1" != "codex" ]] && [[ "$RAW_ARG1" != "omp" ]] && [[ -n "$RAW_ARG3" ]]; then
         return 0
     fi
 
@@ -459,7 +505,7 @@ should_suppress_notification() {
 }
 
 # Check if notification should be suppressed
-if [[ "$HOOK_TYPE" == "stop" ]] || [[ "$HOOK_TYPE" == "notification" ]] || [[ "$HOOK_TYPE" == "PreToolUse" ]] || is_claude_event_hook; then
+if [[ "$HOOK_TYPE" == "stop" ]] || [[ "$HOOK_TYPE" == "notification" ]] || [[ "$HOOK_TYPE" == "error" ]] || [[ "$HOOK_TYPE" == "PreToolUse" ]] || is_claude_event_hook; then
     if should_suppress_notification; then
         exit 0
     fi

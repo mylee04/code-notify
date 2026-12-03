@@ -5,11 +5,13 @@ on:
     branches: [ main ]
     paths:
       - 'scripts/install-windows.ps1'
+      - 'tests/omp-extension-harness.mjs'
       - '.github/workflows/windows-test.yml'
   pull_request:
     branches: [ main ]
     paths:
       - 'scripts/install-windows.ps1'
+      - 'tests/omp-extension-harness.mjs'
       - '.github/workflows/windows-test.yml'
   workflow_dispatch:  # Allow manual trigger
 
@@ -234,6 +236,108 @@ jobs:
           exit 1
         }
         Write-Host "OK: Codex notifications disabled" -ForegroundColor Green
+
+    - name: Test omp support
+      run: |
+        $fakeBin = Join-Path $env:RUNNER_TEMP "fake-omp"
+        New-Item -ItemType Directory -Path $fakeBin -Force | Out-Null
+        Set-Content -Path (Join-Path $fakeBin "omp.cmd") -Value "@echo off`r`nexit /b 0" -Encoding ASCII
+        $env:PATH = "$fakeBin;$env:PATH"
+
+        $cn = "$env:USERPROFILE\.code-notify\bin\cn.ps1"
+        $ext = "$env:USERPROFILE\.omp\agent\extensions\code-notify.js"
+
+        & $cn on omp
+        if (-not (Test-Path $ext)) { throw "cn on omp did not create the extension" }
+        $content = Get-Content $ext -Raw
+        if ($content -notmatch 'code-notify: managed omp extension') { throw "managed marker missing" }
+        if ($content -notmatch 'tool_approval_requested') { throw "approval handler missing" }
+        if ($content -notmatch 'subagent_end') { throw "subagent handler missing" }
+        if (-not (Test-Path "$env:USERPROFILE\.claude\notifications\disabled.omp")) {
+          Write-Host "OK: no stale omp mute file" -ForegroundColor Green
+        } else {
+          throw "cn on omp did not clear the omp mute file"
+        }
+
+        $status = & $cn status omp 6>&1 | Out-String
+        if ($status -notmatch 'omp notifications: ENABLED') { throw "cn status omp did not report ENABLED" }
+
+        Copy-Item $ext "$env:RUNNER_TEMP\code-notify-omp.mjs" -Force
+        node tests/omp-extension-harness.mjs "$env:RUNNER_TEMP\code-notify-omp.mjs" windows
+        if ($LASTEXITCODE -ne 0) { throw "omp extension harness failed" }
+
+        & $cn off omp
+        if (Test-Path $ext) { throw "cn off omp did not remove the extension" }
+        if (-not (Test-Path "$env:USERPROFILE\.claude\notifications\disabled.omp")) { throw "cn off omp did not set the mute file" }
+
+        New-Item -ItemType Directory -Path (Split-Path $ext) -Force | Out-Null
+        Set-Content -Path $ext -Value "// user-owned extension" -Encoding UTF8
+        & $cn on omp
+        if ((Get-Content $ext -Raw) -notmatch 'user-owned') { throw "cn on omp clobbered a non-managed extension" }
+        Remove-Item $ext -Force
+        Write-Host "OK: omp notifications enable, status, mute, and clobber protection" -ForegroundColor Green
+
+        # Exercise the notifier's omp contract itself, not just the extension shape.
+        $notify = "$env:USERPROFILE\.claude\notifications\notify.ps1"
+        $log = "$env:USERPROFILE\.claude\logs\notifications.log"
+        Remove-Item "$env:USERPROFILE\.claude\notifications\disabled.omp" -Force -ErrorAction SilentlyContinue
+        Remove-Item $log -Force -ErrorAction SilentlyContinue
+
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify omp agent_end stop
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify omp agent_end error
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify omp approval
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify omp subagent_end
+        $entries = Get-Content $log -Raw
+        foreach ($expect in @("omp completed the task", "An error occurred in", "omp needs your input", "omp subagent completed")) {
+          if ($entries -notmatch [regex]::Escape($expect)) { throw "notify log missing: $expect" }
+        }
+
+        $before = @(Get-Content $log | Where-Object { $_ -match 'omp needs your input' }).Count
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify omp approval
+        $after = @(Get-Content $log | Where-Object { $_ -match 'omp needs your input' }).Count
+        if ($after -ne $before) { throw "approval notifications were not rate limited" }
+
+        $beforeLength = (Get-Item $log).Length
+        New-Item -ItemType File -Path "$env:USERPROFILE\.claude\notifications\disabled.omp" -Force | Out-Null
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify omp agent_end stop
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify omp agent_end error
+        $afterLength = (Get-Item $log).Length
+        if ($afterLength -ne $beforeLength) { throw "omp mute file did not suppress notifications" }
+        Remove-Item "$env:USERPROFILE\.claude\notifications\disabled.omp" -Force
+        Write-Host "OK: omp notifier mapping, rate limit, and mute" -ForegroundColor Green
+
+        # Event switches: file, CLI, and notifier filtering.
+        $eventsFile = "$env:USERPROFILE\.claude\notifications\events-omp"
+        Remove-Item $eventsFile -Force -ErrorAction SilentlyContinue
+        $alerts = & $cn alerts omp 6>&1 | Out-String
+        if ($alerts -notmatch 'Current: stop\|error\|approval') { throw "unexpected default omp events`n$alerts" }
+
+        & $cn alerts omp off approval 6>&1 | Out-Null
+        if ((Get-Content $eventsFile -Raw).Trim() -ne 'stop|error') { throw "cn alerts omp off did not persist stop|error" }
+
+        $env:CODE_NOTIFY_NOTIFICATION_RATE_LIMIT_SECONDS = "0"
+        Remove-Item $log -Force -ErrorAction SilentlyContinue
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify omp approval
+        if ((Test-Path $log) -and ((Get-Content $log -Raw) -match 'needs your input')) { throw "disabled approval still notified" }
+
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify omp agent_end stop
+        if (-not (Test-Path $log) -or (Get-Content $log -Raw) -notmatch 'completed the task') { throw "enabled stop did not notify while approval was off" }
+
+        & $cn alerts omp on approval 6>&1 | Out-Null
+        Remove-Item $log -Force -ErrorAction SilentlyContinue
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $notify omp approval
+        if ((Get-Content $log -Raw) -notmatch 'needs your input') { throw "re-enabled approval did not notify" }
+
+        & $cn alerts omp reset 6>&1 | Out-Null
+        if (Test-Path $eventsFile) { throw "cn alerts omp reset did not remove the config file" }
+        Write-Host "OK: omp event switches" -ForegroundColor Green
+
+        # `cn off omp` stays idempotent and keeps the mute file when the extension is gone.
+        & $cn off omp 6>&1 | Out-Null
+        if (-not (Test-Path "$env:USERPROFILE\.claude\notifications\disabled.omp")) {
+          throw "repeated cn off omp removed the mute file"
+        }
+        Remove-Item "$env:USERPROFILE\.claude\notifications\disabled.omp" -Force
 
     - name: Test Claude alert configuration
       run: |
