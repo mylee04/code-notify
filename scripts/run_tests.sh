@@ -266,6 +266,14 @@ else
     test_fail "omp extension support failed"
 fi
 
+# Test 25: i18n language support
+test_start "i18n language support"
+if bash tests/test-lang.sh >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail "i18n language support failed"
+fi
+
 # Summary
 echo ""
 echo "Test Summary:"

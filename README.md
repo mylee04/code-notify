@@ -160,6 +160,7 @@ npm packages are published with GitHub Actions Trusted Publisher and npm provena
 | `cn alerts`          | Configure which events trigger notifications (Claude Notification types only on native Windows) |
 | `cn channels`        | Configure Slack/Discord delivery channels    |
 | `cn usage`           | Configure Codex/Claude usage alerts          |
+| `cn lang <en\|zh>`   | Set notification language (English default)  |
 | `cn sound on`        | Enable sound notifications                   |
 | `cn sound set <path>`| Use custom sound file                        |
 | `cn voice on`        | Enable voice (macOS, Windows)                |
@@ -169,6 +170,18 @@ npm packages are published with GitHub Actions Trusted Publisher and npm provena
 When enabling project notifications with `cnp on`, Code-Notify warns if Claude project trust does not appear to be accepted yet.
 Project-scoped Claude hooks override the global mute file, so `cn off` will not suppress a project where `cnp on` is enabled.
 `all` is also accepted as an explicit alias for global commands such as `cn on all`, `cn off all`, and `cn status all`.
+
+## Notification Language
+
+Notification text ships in English and Chinese.
+
+```bash
+cn lang zh       # 切换为中文
+cn lang en       # Switch back to English
+cn lang status   # Show the current language
+```
+
+The choice is stored in `~/.claude/notifications/lang`. It applies to titles, subtitles, message text, and voice text on macOS, Linux, and native Windows.
 
 ## How It Works
 
