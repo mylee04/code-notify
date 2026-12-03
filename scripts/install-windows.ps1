@@ -181,7 +181,7 @@ function Test-OmpExtensionManaged {
 function Get-OmpExtensionContent {
     param([string]$NotifyScript)
 
-    $escapedNotify = $NotifyScript -replace '\\', '\\\\' -replace '"', '\"'
+    $escapedNotify = $NotifyScript.Replace('\', '\\').Replace('"', '\"')
     $template = @(
         '// __MARKER__',
         '// Created by `cn on omp`; removed by `cn off omp`. Do not edit -- regenerated on enable.',
@@ -1203,17 +1203,13 @@ function Disable-Notifications {
         "omp" {
             Write-Host "[>] Disabling omp notifications globally" -ForegroundColor Cyan
 
-            if (-not (Test-Path $script:OmpExtensionFile)) {
-                Write-Warning "omp notifications are already disabled"
-                return
-            }
-
-            if (-not (Test-OmpExtensionManaged)) {
+            if (Test-OmpExtensionManaged) {
+                Remove-Item $script:OmpExtensionFile -Force
+            } elseif (Test-Path $script:OmpExtensionFile) {
                 Write-Warning "Extension is not managed by code-notify; leaving it in place"
-                return
+            } else {
+                Write-Warning "omp notifications are already disabled"
             }
-
-            Remove-Item $script:OmpExtensionFile -Force
 
             # Mute a running omp process that already loaded the extension.
             New-Item -ItemType Directory -Path $script:NotificationsDir -Force | Out-Null
@@ -2389,22 +2385,19 @@ $ToolDisplay = Get-ToolDisplayName $ToolName
 $NotificationStateDir = "$ClaudeHome\notifications\state"
 $UsageConfigFile = Join-Path $env:USERPROFILE ".config\code-notify\usage.json"
 
-try {
-    $StopRateLimitSeconds = [int]($env:CODE_NOTIFY_STOP_RATE_LIMIT_SECONDS)
-} catch {
-    $StopRateLimitSeconds = 10
+$StopRateLimitSeconds = 10
+if ($env:CODE_NOTIFY_STOP_RATE_LIMIT_SECONDS) {
+    try { $StopRateLimitSeconds = [int]$env:CODE_NOTIFY_STOP_RATE_LIMIT_SECONDS } catch { }
 }
 
-try {
-    $NotificationRateLimitSeconds = [int]($env:CODE_NOTIFY_NOTIFICATION_RATE_LIMIT_SECONDS)
-} catch {
-    $NotificationRateLimitSeconds = 180
+$NotificationRateLimitSeconds = 180
+if ($env:CODE_NOTIFY_NOTIFICATION_RATE_LIMIT_SECONDS) {
+    try { $NotificationRateLimitSeconds = [int]$env:CODE_NOTIFY_NOTIFICATION_RATE_LIMIT_SECONDS } catch { }
 }
 
-try {
-    $EventRateLimitSeconds = [int]($env:CODE_NOTIFY_EVENT_RATE_LIMIT_SECONDS)
-} catch {
-    $EventRateLimitSeconds = 10
+$EventRateLimitSeconds = 10
+if ($env:CODE_NOTIFY_EVENT_RATE_LIMIT_SECONDS) {
+    try { $EventRateLimitSeconds = [int]$env:CODE_NOTIFY_EVENT_RATE_LIMIT_SECONDS } catch { }
 }
 
 function Get-ProjectNameForNotification {
@@ -2600,7 +2593,7 @@ function Test-ShouldSuppressNotification {
 }
 
 # Check if notification should be suppressed
-if ($HookType -eq "stop" -or $HookType -eq "notification" -or $HookType -eq "pretooluse" -or ($EventHookTypes -contains $HookType)) {
+if ($HookType -eq "stop" -or $HookType -eq "notification" -or $HookType -eq "error" -or $HookType -eq "pretooluse" -or ($EventHookTypes -contains $HookType)) {
     if (Test-ShouldSuppressNotification) {
         exit 0  # Skip this notification
     }

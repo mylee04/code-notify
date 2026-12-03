@@ -59,6 +59,7 @@ OMP_HOME="${OMP_HOME:-$HOME/.omp}"
 OMP_EXTENSIONS_DIR="${OMP_EXTENSIONS_DIR:-$OMP_HOME/agent/extensions}"
 OMP_EXTENSION_FILE="$OMP_EXTENSIONS_DIR/code-notify.js"
 OMP_EXTENSION_MARKER="code-notify: managed omp extension"
+OMP_EXTENSION_VERSION_MARKER="code-notify: managed omp extension v2"
 
 # Ensure config directory exists
 ensure_config_dir() {
@@ -1602,9 +1603,10 @@ PYTHON
 # ============================================
 # omp loads JS/TS extension modules from ~/.omp/agent/extensions instead of
 # reading hook commands from a config file. So enabling = writing a managed
-# extension that forwards omp's agent_end event to notifier.sh; disabling =
-# removing that file. All downstream delivery (sound, voice, channels,
-# click-through, kill switch, rate limiting) is reused through notifier.sh.
+# extension that forwards omp lifecycle events (completion, approvals, subagent
+# ends) to notifier.sh; disabling = removing that file. All downstream delivery
+# (sound, voice, channels, click-through, kill switch, rate limiting) is reused
+# through notifier.sh.
 
 # Generate the omp extension module that forwards completion events to the notifier
 generate_omp_extension() {
@@ -1613,7 +1615,7 @@ generate_omp_extension() {
     notify_script="${notify_script//\\/\\\\}"
     notify_script="${notify_script//\"/\\\"}"
     cat << EOF
-// ${OMP_EXTENSION_MARKER}
+// ${OMP_EXTENSION_VERSION_MARKER}
 // Created by \`cn on omp\`; removed by \`cn off omp\`. Do not edit -- regenerated on enable.
 // omp (Oh My Pi) loads extension modules instead of config-file hooks, so this
 // file forwards the "agent finished" event to code-notify's notifier.
@@ -1662,9 +1664,10 @@ export default function codeNotify(pi) {
 EOF
 }
 
-# Check if omp notifications are enabled
+# Check if omp notifications are enabled.
+# The version marker makes pre-v2 extensions stale so `cn on omp` regenerates them.
 is_omp_enabled() {
-    [[ -f "$OMP_EXTENSION_FILE" ]] && grep -q "$OMP_EXTENSION_MARKER" "$OMP_EXTENSION_FILE" 2>/dev/null
+    [[ -f "$OMP_EXTENSION_FILE" ]] && grep -q "$OMP_EXTENSION_VERSION_MARKER" "$OMP_EXTENSION_FILE" 2>/dev/null
 }
 
 # Enable omp notifications by writing a managed extension module

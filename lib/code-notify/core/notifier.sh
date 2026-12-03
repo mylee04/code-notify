@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Core notification functionality for Code-Notify
-# Supports: Claude Code, Codex, Gemini CLI
+# Supports: Claude Code, Codex, Gemini CLI, Oh My Pi (omp)
 
 # Get arguments:
 #   Claude/Gemini: notify.sh <hook_type> <tool_name> [project_name]
@@ -489,7 +489,7 @@ should_suppress_notification() {
 }
 
 # Check if notification should be suppressed
-if [[ "$HOOK_TYPE" == "stop" ]] || [[ "$HOOK_TYPE" == "notification" ]] || [[ "$HOOK_TYPE" == "PreToolUse" ]] || is_claude_event_hook; then
+if [[ "$HOOK_TYPE" == "stop" ]] || [[ "$HOOK_TYPE" == "notification" ]] || [[ "$HOOK_TYPE" == "error" ]] || [[ "$HOOK_TYPE" == "PreToolUse" ]] || is_claude_event_hook; then
     if should_suppress_notification; then
         exit 0
     fi

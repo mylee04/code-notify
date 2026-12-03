@@ -83,6 +83,15 @@ grep -q '"omp", "subagent_end"' "$ext_file" || fail "extension does not forward 
 grep -q "$NOTIFIER" "$ext_file" || fail "extension does not embed the resolved notifier path"
 is_omp_enabled || fail "is_omp_enabled returned false after enable"
 
+# 2b. A managed file without the v2 marker is stale: upgrading `cn on omp` must
+#     regenerate it instead of reporting "already enabled".
+printf '%s\n' "// $OMP_EXTENSION_MARKER" "// legacy extension" > "$ext_file"
+is_omp_enabled && fail "legacy managed extension must not count as enabled"
+enable_omp_hooks || fail "enable_omp_hooks failed to regenerate a stale extension"
+grep -q "$OMP_EXTENSION_VERSION_MARKER" "$ext_file" || fail "regenerated extension is missing the v2 marker"
+is_omp_enabled || fail "is_omp_enabled returned false after regeneration"
+pass "stale managed extension is regenerated"
+
 # JS validity check: copy to .mjs so Node parses it as ESM regardless of version.
 if command -v node >/dev/null 2>&1; then
     cp "$ext_file" "$test_dir/code-notify-check.mjs"
@@ -141,6 +150,24 @@ run_notifier omp agent_end stop
 [[ ! -s "$notifier_log" ]] || fail "kill switch did not suppress omp notification"
 rm -f "$HOME/.claude/notifications/disabled"
 pass "global kill switch suppresses omp notifications"
+
+# 3c. Mute also covers error outcomes, so `cn off omp` silences a failed run.
+> "$notifier_log"
+touch "$HOME/.claude/notifications/disabled.omp"
+run_notifier omp agent_end error
+[[ ! -s "$notifier_log" ]] || fail "tool mute did not suppress omp error notification"
+rm -f "$HOME/.claude/notifications/disabled.omp"
+pass "tool mute suppresses omp error notifications"
+
+# 3d. Legacy contract stays valid for extensions generated before the v2 marker.
+> "$notifier_log"
+run_notifier stop omp
+grep -q "\[omp\] \[demo\] omp completed the task" "$notifier_log" || fail "legacy 'stop omp' no longer renders a completion notification"
+
+> "$notifier_log"
+run_notifier error omp
+grep -q "\[omp\] \[demo\] An error occurred in omp" "$notifier_log" || fail "legacy 'error omp' no longer renders an error notification"
+pass "legacy stop/error omp invocations still work"
 
 # 4. Disable removes the managed file.
 enable_omp_hooks || fail "enable_omp_hooks failed"

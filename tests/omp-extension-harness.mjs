@@ -52,10 +52,14 @@ const expectCall = (wantTail, label) => {
     throw new Error(`${label}: expected 1 exec call, got ${calls.length}`);
   }
 
-  const { cmd, args } = calls[0];
+  const { cmd, args, opts } = calls[0];
   const tail = args.slice(-wantTail.length);
   if (JSON.stringify(tail) !== JSON.stringify(wantTail)) {
     throw new Error(`${label}: expected args ${JSON.stringify(wantTail)}, got ${JSON.stringify(args)}`);
+  }
+
+  if (opts?.cwd !== "/work/myrepo") {
+    throw new Error(`${label}: expected cwd /work/myrepo, got ${opts?.cwd}`);
   }
 
   if (platform === "bash") {
@@ -69,8 +73,9 @@ const expectCall = (wantTail, label) => {
     if (!/(^|[\\/])(powershell|pwsh)(\.exe)?$/i.test(cmd)) {
       throw new Error(`${label}: expected powershell, got ${cmd}`);
     }
-    if (!args.includes("-File")) {
-      throw new Error(`${label}: expected -File in args`);
+    const fileIndex = args.indexOf("-File");
+    if (fileIndex < 0 || !/notify\.ps1$/i.test(args[fileIndex + 1] || "")) {
+      throw new Error(`${label}: expected -File notify.ps1, got ${JSON.stringify(args)}`);
     }
   } else {
     throw new Error(`unknown platform: ${platform}`);
