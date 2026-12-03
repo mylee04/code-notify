@@ -162,7 +162,32 @@ PY
 }
 
 HOOK_DATA=""
-if [[ "$RAW_ARG1" == "codex" ]]; then
+OMP_SUBTYPE=""
+if [[ "$RAW_ARG1" == "omp" ]]; then
+    # omp extension contract: notifier.sh omp <event> [detail]
+    # The generated extension forwards raw events; hook-type mapping lives here so
+    # the bash and PowerShell notifiers share one decision point.
+    TOOL_NAME="omp"
+    PROJECT_NAME="$(basename "$PWD")"
+    case "${RAW_ARG2:-agent_end}" in
+        "agent_end")
+            case "$RAW_ARG3" in
+                "error"|"aborted"|"length") HOOK_TYPE="error" ;;
+                *) HOOK_TYPE="stop" ;;
+            esac
+            ;;
+        "approval")
+            HOOK_TYPE="notification"
+            OMP_SUBTYPE="approval"
+            ;;
+        "subagent_end")
+            HOOK_TYPE="SubagentStop"
+            ;;
+        *)
+            HOOK_TYPE="${RAW_ARG2:-stop}"
+            ;;
+    esac
+elif [[ "$RAW_ARG1" == "codex" ]]; then
     TOOL_NAME="codex"
     HOOK_DATA="$RAW_ARG2"
     HOOK_TYPE=$(get_codex_hook_type)
@@ -216,6 +241,11 @@ get_legacy_rate_limit_file() {
 }
 
 get_notification_subtype() {
+    if [[ -n "${OMP_SUBTYPE:-}" ]]; then
+        printf '%s\n' "$OMP_SUBTYPE"
+        return 0
+    fi
+
     if [[ "$HOOK_DATA" == *"idle_prompt"* ]]; then
         printf '%s\n' "idle_prompt"
         return 0
@@ -303,7 +333,8 @@ is_project_scoped_notification() {
         return 0
     fi
 
-    if [[ "$RAW_ARG1" != "codex" ]] && [[ -n "$RAW_ARG3" ]]; then
+    # omp's third argument is the stop reason, not a project name.
+    if [[ "$RAW_ARG1" != "codex" ]] && [[ "$RAW_ARG1" != "omp" ]] && [[ -n "$RAW_ARG3" ]]; then
         return 0
     fi
 

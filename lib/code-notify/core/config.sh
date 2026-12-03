@@ -1620,30 +1620,43 @@ generate_omp_extension() {
 const NOTIFIER = "${notify_script}";
 
 export default function codeNotify(pi) {
+  // Headless sessions and subagents stay quiet unless OMP_NOTIFY_ALL=1.
+  const shouldNotify = (ctx) =>
+    process.env.OMP_NOTIFY_ALL === "1" || (ctx.hasUI && ctx.agent?.kind !== "sub");
+
+  const runNotifier = async (args, ctx) => {
+    try {
+      // The notifier derives the project from cwd, keeping the notification global
+      // so \`cn off\` / the global kill switch suppresses it in running sessions.
+      await pi.exec(NOTIFIER, args, { timeout: 10000, cwd: ctx.cwd || undefined });
+    } catch (err) {
+      // Never let notification failures disrupt the session.
+      pi.logger?.debug?.(\`code-notify: notifier exec failed: \${err}\`);
+    }
+  };
+
   pi.on("agent_end", async (event, ctx) => {
-    // Only ping the top-level interactive session; skip subagents/headless runs
-    // unless OMP_NOTIFY_ALL=1 is set.
-    if (!ctx.hasUI && process.env.OMP_NOTIFY_ALL !== "1") return;
-    // Map the final stop reason to the notifier hook type so a failed run produces an
-    // error notification instead of a false success. Scan back to the last assistant
-    // turn: the array can end in a tool-result or custom (bash/compaction) message
-    // that would otherwise mask the outcome.
+    if (!shouldNotify(ctx)) return;
+    // Report the raw stop reason; the notifier maps it to success/error so the
+    // decision lives in one place across platforms. Scan back to the last
+    // assistant turn: the array can end in a tool-result or custom message.
     const messages = Array.isArray(event?.messages) ? event.messages : [];
     let reason;
     for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i] && messages[i].role === "assistant") { reason = messages[i].stopReason; break; }
     }
-    const hook = (reason === "error" || reason === "aborted" || reason === "length")
-      ? "error" : "stop";
-    try {
-      // Pass the project name via cwd so the notifier derives it from basename(\$PWD),
-      // keeping the notification scoped globally (not project-scoped) so that
-      // \`cn off\` / the global kill switch correctly suppresses it.
-      await pi.exec(NOTIFIER, [hook, "omp"], { timeout: 5000, cwd: ctx.cwd || undefined });
-    } catch (err) {
-      // Never let notification failures disrupt the session.
-      pi.logger?.debug?.(\`code-notify: notifier exec failed: \${err}\`);
+    if (ctx.agent?.kind === "sub") {
+      await runNotifier(["omp", "subagent_end"], ctx);
+    } else {
+      await runNotifier(["omp", "agent_end", reason || "stop"], ctx);
     }
+  });
+
+  // omp emits approval events only when an extension subscribes. This fires when
+  // a tool call waits for the interactive approval gate.
+  pi.on("tool_approval_requested", async (_event, ctx) => {
+    if (!shouldNotify(ctx)) return;
+    await runNotifier(["omp", "approval"], ctx);
   });
 }
 EOF

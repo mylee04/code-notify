@@ -131,6 +131,11 @@ $script:CodeNotifyConfigDir = "$env:USERPROFILE\.config\code-notify"
 $script:ChannelsFile = "$script:CodeNotifyConfigDir\channels.json"
 $script:UsageConfigFile = "$script:CodeNotifyConfigDir\usage.json"
 $script:UsageStateFile = "$script:CodeNotifyConfigDir\usage-state.json"
+$script:OmpHome = if ($env:OMP_HOME) { $env:OMP_HOME } else { "$env:USERPROFILE\.omp" }
+$script:OmpExtensionsDir = "$script:OmpHome\agent\extensions"
+$script:OmpExtensionFile = "$script:OmpExtensionsDir\code-notify.js"
+$script:OmpExtensionMarker = "code-notify: managed omp extension"
+$script:OmpExeFallback = "$env:LOCALAPPDATA\omp\omp.exe"
 
 # Helper functions for colored output
 function Write-Success { param([string]$Message) Write-Host "[OK] $Message" -ForegroundColor Green }
@@ -144,8 +149,85 @@ function Get-ToolDisplayName {
     switch ($Tool.ToLower()) {
         "codex" { return "Codex" }
         "gemini" { return "Gemini" }
+        "omp" { return "omp" }
         default { return "Claude Code" }
     }
+}
+
+# omp ships as a standalone binary; PATH is not guaranteed, so fall back to its
+# default install location.
+function Test-OmpInstalled {
+    if (Get-Command omp -ErrorAction SilentlyContinue) {
+        return $true
+    }
+
+    return (Test-Path $script:OmpExeFallback)
+}
+
+function Test-OmpExtensionManaged {
+    param([string]$Path = $script:OmpExtensionFile)
+
+    if (-not (Test-Path $Path)) {
+        return $false
+    }
+
+    $content = Get-Content $Path -Raw -ErrorAction SilentlyContinue
+    return [bool]($content -and $content.Contains($script:OmpExtensionMarker))
+}
+
+# omp loads extension modules, so enabling writes a managed JS file that forwards
+# lifecycle events to notify.ps1. The Windows installer is distributed standalone,
+# so this template stays inline instead of reading a repo file.
+function Get-OmpExtensionContent {
+    param([string]$NotifyScript)
+
+    $escapedNotify = $NotifyScript -replace '\\', '\\\\' -replace '"', '\"'
+    $template = @(
+        '// __MARKER__',
+        '// Created by `cn on omp`; removed by `cn off omp`. Do not edit -- regenerated on enable.',
+        '// omp (Oh My Pi) loads extension modules instead of config-file hooks, so this',
+        '// file forwards omp lifecycle events to the code-notify PowerShell notifier.',
+        'const NOTIFIER = "__NOTIFY_SCRIPT__";',
+        'const POWERSHELL = "powershell.exe";',
+        '',
+        'export default function codeNotify(pi) {',
+        '  // Headless sessions and subagents stay quiet unless OMP_NOTIFY_ALL=1.',
+        '  const shouldNotify = (ctx) =>',
+        '    process.env.OMP_NOTIFY_ALL === "1" || (ctx.hasUI && ctx.agent?.kind !== "sub");',
+        '',
+        '  const runNotifier = async (args, ctx) => {',
+        '    try {',
+        '      await pi.exec(POWERSHELL, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", NOTIFIER, "omp", ...args], { timeout: 15000, cwd: ctx.cwd || undefined });',
+        '    } catch (err) {',
+        '      // Never let notification failures disrupt the session.',
+        '      pi.logger?.debug?.("code-notify: notifier exec failed: " + err);',
+        '    }',
+        '  };',
+        '',
+        '  pi.on("agent_end", async (event, ctx) => {',
+        '    if (!shouldNotify(ctx)) return;',
+        '    // Report the raw stop reason; notify.ps1 maps it to success/error.',
+        '    const messages = Array.isArray(event?.messages) ? event.messages : [];',
+        '    let reason;',
+        '    for (let i = messages.length - 1; i >= 0; i--) {',
+        '      if (messages[i] && messages[i].role === "assistant") { reason = messages[i].stopReason; break; }',
+        '    }',
+        '    if (ctx.agent?.kind === "sub") {',
+        '      await runNotifier(["subagent_end"], ctx);',
+        '    } else {',
+        '      await runNotifier(["agent_end", reason || "stop"], ctx);',
+        '    }',
+        '  });',
+        '',
+        '  // omp emits this event only when an extension subscribes.',
+        '  pi.on("tool_approval_requested", async (_event, ctx) => {',
+        '    if (!shouldNotify(ctx)) return;',
+        '    await runNotifier(["approval"], ctx);',
+        '  });',
+        '}'
+    ) -join "`n"
+
+    return $template.Replace("__MARKER__", $script:OmpExtensionMarker).Replace("__NOTIFY_SCRIPT__", $escapedNotify)
 }
 
 function Backup-ConfigFile {
@@ -860,6 +942,13 @@ function Test-NotificationsEnabled {
             $settings = Get-Content $script:GeminiSettingsFile -Raw | ConvertFrom-Json -ErrorAction SilentlyContinue
             return ($settings -and $settings.hooks -and (($null -ne $settings.hooks.Notification) -or ($null -ne $settings.hooks.AfterAgent)))
         }
+        "omp" {
+            if ($Project -or -not (Test-OmpExtensionManaged)) {
+                return $false
+            }
+
+            return $true
+        }
         default {
             if ($Project) {
                 $projectRoot = Get-ProjectRoot
@@ -992,6 +1081,29 @@ function Enable-Notifications {
             Send-Notification -Title "Code-Notify" -Message "Gemini notifications enabled!" -Type "success"
             return
         }
+        "omp" {
+            Write-Host "[>] Enabling omp notifications globally" -ForegroundColor Cyan
+
+            if (-not (Test-OmpInstalled)) {
+                Write-Warning "omp is not installed"
+                return
+            }
+
+            if ((Test-Path $script:OmpExtensionFile) -and -not (Test-OmpExtensionManaged)) {
+                Write-Warning "Refusing to overwrite existing non-code-notify extension: $script:OmpExtensionFile"
+                Write-Info "Remove or rename that file manually, then run 'cn on omp' again."
+                return
+            }
+
+            New-Item -ItemType Directory -Path $script:OmpExtensionsDir -Force | Out-Null
+            Get-OmpExtensionContent -NotifyScript $notifyScript | Set-Content $script:OmpExtensionFile -Encoding UTF8
+            Remove-Item (Join-Path $script:NotificationsDir "disabled.omp") -Force -ErrorAction SilentlyContinue
+
+            Write-Success "omp notifications enabled!"
+            Write-Info "Config: $script:OmpExtensionFile"
+            Send-Notification -Title "Code-Notify" -Message "omp notifications enabled!" -Type "success"
+            return
+        }
         default {
             $projectName = Get-ProjectName
 
@@ -1088,6 +1200,28 @@ function Disable-Notifications {
             }
             return
         }
+        "omp" {
+            Write-Host "[>] Disabling omp notifications globally" -ForegroundColor Cyan
+
+            if (-not (Test-Path $script:OmpExtensionFile)) {
+                Write-Warning "omp notifications are already disabled"
+                return
+            }
+
+            if (-not (Test-OmpExtensionManaged)) {
+                Write-Warning "Extension is not managed by code-notify; leaving it in place"
+                return
+            }
+
+            Remove-Item $script:OmpExtensionFile -Force
+
+            # Mute a running omp process that already loaded the extension.
+            New-Item -ItemType Directory -Path $script:NotificationsDir -Force | Out-Null
+            New-Item -ItemType File -Path (Join-Path $script:NotificationsDir "disabled.omp") -Force | Out-Null
+
+            Write-Success "omp notifications disabled!"
+            return
+        }
         default {
             if ($Project) {
                 $projectRoot = Get-ProjectRoot
@@ -1144,7 +1278,7 @@ function Show-Status {
             Write-Host "[-] Claude project notifications: DISABLED" -ForegroundColor DarkGray
         }
     } else {
-        $toolsToShow = @("claude", "codex", "gemini")
+        $toolsToShow = @("claude", "codex", "gemini", "omp")
         if ($Tool) {
             $toolsToShow = @($Tool.ToLower())
         }
@@ -1154,6 +1288,7 @@ function Show-Status {
             $configPath = switch ($currentTool) {
                 "codex" { $script:CodexConfigFile }
                 "gemini" { $script:GeminiSettingsFile }
+                "omp" { $script:OmpExtensionFile }
                 default { $script:SettingsFile }
             }
 
@@ -1879,7 +2014,7 @@ function Invoke-UsageCommand {
 function Show-Help {
     Write-Host @"
 
-Code-Notify - Native Windows notifications for Claude Code, Codex, and Gemini CLI
+Code-Notify - Native Windows notifications for Claude Code, Codex, Gemini CLI, and omp
 
 USAGE:
     code-notify <command> [options]
@@ -1904,6 +2039,7 @@ TOOLS:
     claude          Claude Code
     codex           OpenAI Codex CLI
     gemini          Google Gemini CLI
+    omp             Oh My Pi (omp)
 
 SOUND COMMANDS:
     sound on        Enable with default system sound
@@ -1973,32 +2109,25 @@ function Invoke-CodeNotify {
         [string[]]$Args
     )
 
-    $toolCommands = @("claude", "codex", "gemini")
-    $unsupportedTools = @("omp")
+    $toolCommands = @("claude", "codex", "gemini", "omp")
 
     switch ($Command.ToLower()) {
         "on" {
-            if ($SubCommand -and ($unsupportedTools -contains $SubCommand.ToLower())) {
-                Write-Warning "omp is not yet supported on Windows. Windows support is planned."
-            } elseif ($SubCommand -and ($toolCommands -contains $SubCommand.ToLower())) {
+            if ($SubCommand -and ($toolCommands -contains $SubCommand.ToLower())) {
                 Enable-Notifications -Tool $SubCommand
             } else {
                 Enable-Notifications
             }
         }
         "off" {
-            if ($SubCommand -and ($unsupportedTools -contains $SubCommand.ToLower())) {
-                Write-Warning "omp is not yet supported on Windows. Windows support is planned."
-            } elseif ($SubCommand -and ($toolCommands -contains $SubCommand.ToLower())) {
+            if ($SubCommand -and ($toolCommands -contains $SubCommand.ToLower())) {
                 Disable-Notifications -Tool $SubCommand
             } else {
                 Disable-Notifications
             }
         }
         "status" {
-            if ($SubCommand -and ($unsupportedTools -contains $SubCommand.ToLower())) {
-                Write-Warning "omp is not yet supported on Windows. Windows support is planned."
-            } elseif ($SubCommand -and ($toolCommands -contains $SubCommand.ToLower())) {
+            if ($SubCommand -and ($toolCommands -contains $SubCommand.ToLower())) {
                 Show-Status -Tool $SubCommand
             } else {
                 Show-Status
@@ -2221,12 +2350,36 @@ if ($HookType -eq "codex") {
     $ProjectName = Get-CodexProjectName -Payload $HookData
 }
 
+$OmpSubtype = ""
+if ($HookType -eq "omp") {
+    # omp extension contract: notify.ps1 omp <event> [detail]
+    $OmpEvent = $ToolName
+    $OmpDetail = $ProjectName
+    $ToolName = "omp"
+    $ProjectName = ""
+    if ($OmpEvent -eq "agent_end") {
+        if (@("error", "aborted", "length") -contains $OmpDetail) {
+            $HookType = "error"
+        } else {
+            $HookType = "stop"
+        }
+    } elseif ($OmpEvent -eq "approval") {
+        $HookType = "notification"
+        $OmpSubtype = "approval"
+    } elseif ($OmpEvent -eq "subagent_end") {
+        $HookType = "SubagentStop"
+    } else {
+        $HookType = if ($OmpEvent) { $OmpEvent } else { "stop" }
+    }
+}
+
 function Get-ToolDisplayName {
     param([string]$Tool = "claude")
 
     switch ($Tool.ToLower()) {
         "codex" { return "Codex" }
         "gemini" { return "Gemini" }
+        "omp" { return "omp" }
         default { return "Claude Code" }
     }
 }
@@ -2246,6 +2399,12 @@ try {
     $NotificationRateLimitSeconds = [int]($env:CODE_NOTIFY_NOTIFICATION_RATE_LIMIT_SECONDS)
 } catch {
     $NotificationRateLimitSeconds = 180
+}
+
+try {
+    $EventRateLimitSeconds = [int]($env:CODE_NOTIFY_EVENT_RATE_LIMIT_SECONDS)
+} catch {
+    $EventRateLimitSeconds = 10
 }
 
 function Get-ProjectNameForNotification {
@@ -2274,6 +2433,10 @@ function Get-ProjectNameForNotification {
 }
 
 function Get-NotificationSubtype {
+    if ($OmpSubtype) {
+        return $OmpSubtype
+    }
+
     if ($HookData -match 'idle_prompt') {
         return "idle_prompt"
     }
@@ -2379,10 +2542,21 @@ function Update-RateLimit {
 }
 
 # Function to check if notification should be suppressed
+$EventHookTypes = @("SubagentStart", "SubagentStop", "TeammateIdle", "TaskCreated", "TaskCompleted")
+
 function Test-ShouldSuppressNotification {
     # Skip suppression checks for test notifications
     if ($HookType -eq "test") {
         return $false
+    }
+
+    # Mute files let `cn off <tool>` stop a running session without a restart.
+    if (Test-Path (Join-Path "$ClaudeHome\notifications" "disabled")) {
+        return $true
+    }
+    $safeTool = ($ToolName -replace '[^A-Za-z0-9._-]', '_')
+    if (Test-Path (Join-Path "$ClaudeHome\notifications" "disabled.$safeTool")) {
+        return $true
     }
 
     if ($HookType -eq "stop" -and (Test-RateLimited -Key "last_stop_notification" -WindowSeconds $StopRateLimitSeconds)) {
@@ -2392,6 +2566,13 @@ function Test-ShouldSuppressNotification {
     if ($HookType -eq "notification") {
         $notificationKey = "last_notification_{0}_{1}_{2}" -f $ToolName, (Get-ProjectNameForNotification), (Get-NotificationSubtype)
         if (Test-RateLimited -Key $notificationKey -WindowSeconds $NotificationRateLimitSeconds) {
+            return $true
+        }
+    }
+
+    if ($EventHookTypes -contains $HookType) {
+        $eventKey = "last_event_{0}_{1}_{2}" -f $ToolName, (Get-ProjectNameForNotification), $HookType
+        if (Test-RateLimited -Key $eventKey -WindowSeconds $EventRateLimitSeconds) {
             return $true
         }
     }
@@ -2419,7 +2600,7 @@ function Test-ShouldSuppressNotification {
 }
 
 # Check if notification should be suppressed
-if ($HookType -eq "stop" -or $HookType -eq "notification") {
+if ($HookType -eq "stop" -or $HookType -eq "notification" -or $HookType -eq "pretooluse" -or ($EventHookTypes -contains $HookType)) {
     if (Test-ShouldSuppressNotification) {
         exit 0  # Skip this notification
     }
@@ -2429,6 +2610,8 @@ if ($HookType -eq "stop") {
     Update-RateLimit -Key "last_stop_notification"
 } elseif ($HookType -eq "notification") {
     Update-RateLimit -Key ("last_notification_{0}_{1}_{2}" -f $ToolName, (Get-ProjectNameForNotification), (Get-NotificationSubtype))
+} elseif ($EventHookTypes -contains $HookType) {
+    Update-RateLimit -Key ("last_event_{0}_{1}_{2}" -f $ToolName, (Get-ProjectNameForNotification), $HookType)
 }
 
 if (-not $ProjectName) {
@@ -2446,6 +2629,11 @@ switch ($HookType.ToLower()) {
         $Title = "$ToolDisplay - Input Required"
         $Message = "$ToolDisplay needs your input in $ProjectName"
         $VoiceMessage = "$ToolDisplay needs your input in $ProjectName"
+    }
+    "subagentstop" {
+        $Title = "$ToolDisplay - Subagent Complete"
+        $Message = "$ToolDisplay subagent completed in $ProjectName"
+        $VoiceMessage = "$ToolDisplay subagent completed in $ProjectName"
     }
     "pretooluse" {
         $Title = "$ToolDisplay - Command Approval"

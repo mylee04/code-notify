@@ -4,7 +4,7 @@
 
 ## Quick Overview
 
-Code-Notify adds desktop notifications to Claude Code, Codex, and Gemini CLI. You'll get alerts when:
+Code-Notify adds desktop notifications to Claude Code, Codex, Gemini CLI, and Oh My Pi (omp). You'll get alerts when:
 
 - Tasks complete
 - Claude or Gemini needs your input
@@ -13,6 +13,8 @@ Code-Notify adds desktop notifications to Claude Code, Codex, and Gemini CLI. Yo
 - Codex or Claude usage crosses configured thresholds, approaches a reset, or resets (macOS/Linux)
 
 Codex currently exposes completion notifications through its `notify` hook. Approval and `request_permissions` prompts do not currently trigger Code-Notify through Codex.
+
+omp exposes completion and tool-approval events through its extension API. Code-Notify wires both on macOS, Linux, and native Windows; idle prompts are not part of omp's event surface, and approval notifications only fire when omp's approval mode actually prompts (not under `yolo`).
 
 Supported upgrade paths also repair stale `claude-notify`-style Claude hooks automatically when they are detected.
 
