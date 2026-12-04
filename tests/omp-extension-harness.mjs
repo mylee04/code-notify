@@ -131,10 +131,31 @@ try {
   reset();
   await invoke(
     "agent_end",
-    { messages: [{ role: "assistant", stopReason: "aborted" }] },
+    { messages: [{ role: "assistant", stopReason: "aborted", errorMessage: "Interrupted by user" }] },
     mainCtx(),
   );
-  expectCall(["omp", "agent_end", "aborted"], "aborted completion");
+  expectCall(["omp", "agent_end", "aborted"], "operator cancel");
+
+  reset();
+  await invoke("session_stop", {}, mainCtx());
+  expectNoCall("cancel does not also report completion");
+
+  // Rules interrupt the stream programmatically; that is not an operator cancel.
+  reset();
+  await invoke(
+    "agent_end",
+    { messages: [{ role: "assistant", stopReason: "aborted", errorMessage: "TTSR matched rule: no-grep-for-symbols" }] },
+    mainCtx(),
+  );
+  expectNoCall("rule injection abort stays silent");
+
+  reset();
+  await invoke("session_stop", {}, mainCtx());
+  expectCall(["omp", "agent_end", "stop"], "completion still reported after a rule abort");
+
+  reset();
+  await invoke("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] }, mainCtx());
+  expectNoCall("bare abort stays silent");
 
   reset();
   await invoke("agent_end", { messages: [] }, mainCtx({ hasUI: false }));

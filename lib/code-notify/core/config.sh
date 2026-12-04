@@ -1664,6 +1664,10 @@ export default function codeNotify(pi) {
     }
   };
 
+  // Set when an operator cancel is reported, so the settle that follows does not
+  // also claim the task completed.
+  let suppressNextStop = false;
+
   pi.on("agent_end", async (event, ctx) => {
     const allowed = enabledEvents();
     const isSubagent = ctx.agent?.kind === "sub";
@@ -1677,10 +1681,11 @@ export default function codeNotify(pi) {
 
     // Report the raw stop reason; the notifier maps it to success/error.
     const messages = Array.isArray(event?.messages) ? event.messages : [];
-    let reason;
+    let lastAssistant;
     for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i] && messages[i].role === "assistant") { reason = messages[i].stopReason; break; }
+      if (messages[i] && messages[i].role === "assistant") { lastAssistant = messages[i]; break; }
     }
+    const reason = lastAssistant?.stopReason;
     if (isSubagent) {
       await runNotifier(["omp", "subagent_end"], ctx);
       return;
@@ -1689,15 +1694,30 @@ export default function codeNotify(pi) {
     // agent_end fires at the end of every main-agent loop, including while
     // background jobs and subagents are still running. Only failures are safe
     // to report here; normal completion waits for session_stop.
-    if (reason !== "error" && reason !== "length" && reason !== "aborted") return;
-    const category = reason === "aborted" ? "stop" : "error";
-    if (!allowed.has(category)) return;
+    if (reason !== "error" && reason !== "length" && reason !== "aborted") {
+      suppressNextStop = false; // the loop moved on; a pending cancel is stale
+      return;
+    }
+    if (reason === "aborted") {
+      // Rules and other programmatic interrupts abort the stream too; omp marks
+      // an operator cancel with this exact message, and anything else is noise.
+      const detail = typeof lastAssistant?.errorMessage === "string" ? lastAssistant.errorMessage.trim() : "";
+      if (detail.toLowerCase() !== "interrupted by user") return;
+      if (!allowed.has("stop")) return;
+      // The settle that follows must not also report a completed task.
+      suppressNextStop = true;
+      await runNotifier(["omp", "agent_end", "aborted"], ctx);
+      return;
+    }
+    suppressNextStop = false;
+    if (!allowed.has("error")) return;
     await runNotifier(["omp", "agent_end", reason], ctx);
   });
 
   // session_stop is the main-session stop hook and defers until agent-owned
   // background jobs are idle, so it is the only reliable completion signal.
   pi.on("session_stop", async (_event, ctx) => {
+    if (suppressNextStop) { suppressNextStop = false; return; }
     if (!enabledEvents().has("stop")) return;
     if (!ctx.hasUI && process.env.OMP_NOTIFY_ALL !== "1") return;
     // Do not hold the settle path open while the notifier starts.
