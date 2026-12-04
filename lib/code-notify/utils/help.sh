@@ -30,10 +30,11 @@ ${BOLD}COMMANDS:${RESET}
     ${GREEN}status${RESET} all      Show status for all tools (explicit alias)
     ${GREEN}test${RESET}            Send a test notification
     ${GREEN}update${RESET} [check]  Update code-notify or check the latest release
-    ${GREEN}alerts${RESET} <cmd>    Configure which events trigger alerts
+    ${GREEN}alerts${RESET} <cmd>    Configure notification events (Claude types, omp events)
     ${GREEN}channels${RESET} <cmd>  Configure Slack/Discord delivery
     ${GREEN}usage${RESET} <cmd>     Configure Codex/Claude usage alerts
     ${GREEN}voice${RESET} <cmd>     Voice notification commands
+    ${GREEN}lang${RESET} <locale>  Set notification language (en/zh)
 EOF
 
     if is_macos_help_context; then
@@ -64,11 +65,16 @@ ${BOLD}ALERT TYPES:${RESET}
     ${GREEN}alerts remove${RESET} <type> Remove a notification type
     ${GREEN}alerts reset${RESET}        Reset to default (idle_prompt only)
 
+    ${GREEN}alerts omp${RESET}            Show omp event switches
+    ${GREEN}alerts omp on${RESET} <event>  Enable stop, error, approval, or subagent
+    ${GREEN}alerts omp off${RESET} <event> Disable an omp event
+    ${GREEN}alerts omp reset${RESET}      Back to stop|error|approval (subagent off)
+
     Notification types: ${CYAN}idle_prompt${RESET} (default), ${CYAN}permission_prompt${RESET}, ${CYAN}auth_success${RESET}, ${CYAN}elicitation_dialog${RESET}, ${CYAN}ask_user${RESET}
     Claude events: ${CYAN}SubagentStart${RESET}, ${CYAN}SubagentStop${RESET}, ${CYAN}TeammateIdle${RESET}, ${CYAN}TaskCreated${RESET}, ${CYAN}TaskCompleted${RESET}
     Note: alert-type matching applies to Claude Code and Gemini CLI hooks.
           Codex currently exposes completion events through its notify payload.
-          omp exposes completion events through a generated extension module.
+          omp exposes completion, approval, and subagent events; toggle them with 'alerts omp'.
 
 ${BOLD}VOICE COMMANDS:${RESET}
     ${GREEN}voice on${RESET}            Enable voice for all tools
@@ -85,6 +91,10 @@ ${BOLD}SOUND COMMANDS:${RESET}
     ${GREEN}sound test${RESET}          Play current sound
     ${GREEN}sound list${RESET}          Show available system sounds
     ${GREEN}sound status${RESET}        Show sound configuration
+
+${BOLD}LANGUAGE COMMANDS:${RESET}
+    ${GREEN}lang${RESET} <locale>       Set notification language (en/zh)
+    ${GREEN}lang status${RESET}        Show current language
 
 ${BOLD}CHANNEL COMMANDS:${RESET}
     ${GREEN}channels status${RESET}     Show Slack/Discord channel status
@@ -143,6 +153,8 @@ ${BOLD}EXAMPLES:${RESET}
     cn alerts add ask_user
     cn alerts add SubagentStop       # Also notify when Claude subagents finish
     cn alerts reset         # Back to idle_prompt only (less noisy)
+    cn alerts omp           # Show omp event switches
+    cn alerts omp off approval  # Keep omp completion/error notifications only
     cn channels add slack https://hooks.slack.com/services/...
     cn channels add discord https://discord.com/api/webhooks/...
     cn usage on
@@ -150,6 +162,7 @@ ${BOLD}EXAMPLES:${RESET}
     cn usage check
     cn sound on             # Enable notification sounds
     cn sound set ~/ding.wav # Use custom sound
+    cn lang zh              # Switch notification text to Chinese
 EOF
 
     if is_macos_help_context; then

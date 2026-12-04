@@ -2,10 +2,13 @@
 
 # Verifies Oh My Pi (omp) support:
 #   - detection from PATH / config dir
-#   - `enable` writes a valid managed agent_end extension module
-#   - the generated extension's runtime contract (notifier.sh stop omp <project>)
+#   - `enable` writes a valid managed extension module forwarding raw events
+#   - the generated extension's runtime contract (notifier.sh omp <event> [detail])
+#   - notifier mapping for completion, error, approval, and subagent events
+#   - event switches (stop/error/approval/subagent): defaults, add/remove, reset
+#   - notifier and extension both honor the event switches
 #   - `disable` removes only the managed file, preserving user-owned ones
-#   - global kill switch suppresses omp stop notifications
+#   - global kill switch suppresses omp notifications
 #   - `enable` refuses to overwrite a non-managed extension file
 #   - `detect_omp` does not stay true after enable+disable with no binary
 
@@ -74,10 +77,42 @@ enable_omp_hooks || fail "enable_omp_hooks failed"
 [[ -f "$ext_file" ]] || fail "extension file not created at $ext_file"
 grep -q "$OMP_EXTENSION_MARKER" "$ext_file" || fail "managed marker missing from extension"
 grep -q 'pi.on("agent_end"' "$ext_file" || fail "extension does not hook agent_end"
-# Extension now passes only [hook, "omp"] -- no project arg3.
-grep -q '"omp"]' "$ext_file" || fail "extension does not call notifier with 'omp' as tool arg"
+grep -q 'pi.on("tool_approval_requested"' "$ext_file" || fail "extension does not hook tool approvals"
+grep -q 'pi.on("session_stop"' "$ext_file" || fail "extension does not wait for session settle"
+grep -q 'interrupted by user' "$ext_file" || fail "extension does not separate operator cancels"
+grep -q 'pi.on("tool_call"' "$ext_file" || fail "extension does not hook omp questions"
+# Extension forwards raw events; notifier owns the success/error mapping.
+grep -q '"omp", "agent_end"' "$ext_file" || fail "extension does not forward agent_end events"
+grep -q '"omp", "approval"' "$ext_file" || fail "extension does not forward approval events"
+grep -q '"omp", "subagent_end"' "$ext_file" || fail "extension does not forward subagent events"
+grep -q 'import { readFileSync }' "$ext_file" || fail "extension does not read the event config"
+grep -q 'enabledEvents' "$ext_file" || fail "extension does not implement event switches"
 grep -q "$NOTIFIER" "$ext_file" || fail "extension does not embed the resolved notifier path"
 is_omp_enabled || fail "is_omp_enabled returned false after enable"
+
+# 2b. A managed file without the v2 marker is stale: upgrading `cn on omp` must
+#     regenerate it instead of reporting "already enabled".
+printf '%s\n' "// $OMP_EXTENSION_MARKER" "// legacy extension" > "$ext_file"
+is_omp_enabled && fail "legacy managed extension must not count as enabled"
+enable_omp_hooks || fail "enable_omp_hooks failed to regenerate a stale extension"
+grep -q "$OMP_EXTENSION_VERSION_MARKER" "$ext_file" || fail "regenerated extension is missing the v2 marker"
+is_omp_enabled || fail "is_omp_enabled returned false after regeneration"
+pass "stale managed extension is regenerated"
+
+# 2c. Event switches: defaults, add/remove, and reset.
+[[ "$(get_omp_events)" == "stop|error|approval" ]] || fail "unexpected default omp events: $(get_omp_events)"
+omp_event_is_enabled "subagent" && fail "subagent must be off by default"
+disable_omp_event "approval"
+[[ "$(get_omp_events)" == "stop|error" ]] || fail "disable_omp_event did not remove approval"
+omp_event_is_enabled "approval" && fail "approval still enabled after disable"
+enable_omp_event "approval"
+[[ "$(get_omp_events)" == "stop|error|approval" ]] || fail "enable_omp_event did not restore approval"
+set_omp_events "bogus|subagent|approval"
+[[ "$(get_omp_events)" == "approval|subagent" ]] || fail "event normalization did not filter/reorder: $(get_omp_events)"
+reset_omp_events
+[[ ! -f "$OMP_EVENTS_FILE" ]] || fail "reset_omp_events left the config file behind"
+[[ "$(get_omp_events)" == "stop|error|approval" ]] || fail "defaults not restored after reset"
+pass "omp event switches default, add, remove, normalize, and reset"
 
 # JS validity check: copy to .mjs so Node parses it as ESM regardless of version.
 if command -v node >/dev/null 2>&1; then
@@ -88,108 +123,97 @@ fi
 # Functional import harness: load the extension under a fake pi API and verify
 # that the agent_end handler calls exec with the right arguments.
 if command -v node >/dev/null 2>&1; then
-    node --input-type=module <<HARNESS
-import { createRequire } from "module";
-import { readFileSync } from "fs";
-import { pathToFileURL } from "url";
-
-// Load extension source via dynamic import (requires .mjs or URL with module context).
-const modUrl = pathToFileURL("${test_dir}/code-notify-check.mjs").href;
-const mod = await import(modUrl);
-const factory = mod.default;
-
-// ── fake pi ──────────────────────────────────────────────────────────────────
-let capturedArgs;
-const fakePi = {
-  _handler: null,
-  on(event, handler) {
-    if (event === "agent_end") this._handler = handler;
-  },
-  async exec(cmd, args, opts) {
-    capturedArgs = { cmd, args, opts };
-  },
-  logger: { debug() {} },
-};
-
-factory(fakePi);
-if (!fakePi._handler) throw new Error("agent_end handler was not registered");
-
-// Case A: normal completion (hasUI=true) -> calls exec with ["stop","omp"]
-capturedArgs = undefined;
-await fakePi._handler({ messages: [] }, { hasUI: true, cwd: "/Users/me/myrepo" });
-if (!capturedArgs) throw new Error("exec not called for normal stop");
-if (capturedArgs.args[0] !== "stop") throw new Error("expected hook=stop, got " + capturedArgs.args[0]);
-if (capturedArgs.args[1] !== "omp")  throw new Error("expected tool=omp");
-if (capturedArgs.args.length !== 2)  throw new Error("project must NOT be passed as arg3 (kill-switch fix)");
-if (capturedArgs.opts?.cwd !== "/Users/me/myrepo") throw new Error("cwd must be passed via opts.cwd");
-
-// Case B: error outcome -> calls exec with ["error","omp"]
-capturedArgs = undefined;
-const errMsg = { role: "assistant", stopReason: "error" };
-await fakePi._handler({ messages: [errMsg] }, { hasUI: true, cwd: "/Users/me/myrepo" });
-if (!capturedArgs) throw new Error("exec not called for error outcome");
-if (capturedArgs.args[0] !== "error") throw new Error("expected hook=error for error stopReason, got " + capturedArgs.args[0]);
-
-// Case C: aborted -> calls exec with ["error","omp"]
-capturedArgs = undefined;
-const abortMsg = { role: "assistant", stopReason: "aborted" };
-await fakePi._handler({ messages: [abortMsg] }, { hasUI: true, cwd: "/Users/me/myrepo" });
-if (!capturedArgs) throw new Error("exec not called for aborted outcome");
-if (capturedArgs.args[0] !== "error") throw new Error("expected hook=error for aborted, got " + capturedArgs.args[0]);
-
-// Case D: headless session (hasUI=false, OMP_NOTIFY_ALL unset) -> NOT called
-capturedArgs = undefined;
-await fakePi._handler({ messages: [] }, { hasUI: false, cwd: "/Users/me/myrepo" });
-if (capturedArgs) throw new Error("exec must not be called for headless sessions");
-
-// Case E: headless with OMP_NOTIFY_ALL=1 -> called
-process.env.OMP_NOTIFY_ALL = "1";
-capturedArgs = undefined;
-await fakePi._handler({ messages: [] }, { hasUI: false, cwd: "/Users/me/myrepo" });
-if (!capturedArgs) throw new Error("exec must be called when OMP_NOTIFY_ALL=1");
-delete process.env.OMP_NOTIFY_ALL;
-
-// Case F: exec throws -> does NOT propagate (catch absorbs)
-capturedArgs = undefined;
-const throwingPi = Object.assign({}, fakePi, { async exec() { throw new Error("spawn ENOENT"); } });
-throwingPi._handler = null;
-factory(throwingPi);
-await throwingPi._handler({ messages: [] }, { hasUI: true, cwd: "/Users/me/myrepo" });
-// If we reach here, the error was absorbed -- correct.
-
-console.log("HARNESS OK");
-HARNESS
-    [[ $? -eq 0 ]] || fail "functional JS harness failed"
+    node "$SCRIPT_DIR/omp-extension-harness.mjs" "$test_dir/code-notify-check.mjs" bash || fail "functional JS harness failed"
     pass "functional JS harness: all runtime contract cases pass"
 fi
 
-# 3. Runtime contract: notifier.sh stop omp renders a completion notification.
-# Extension now sends no arg3; notifier derives project from $PWD (basename).
-# Override PWD so the test gets a predictable project name.
-(
-    cd "$test_dir"
-    mkdir -p demo && cd demo
-    PATH="$fake_bin:/usr/bin:/bin:/usr/sbin:/sbin" \
-        CODE_NOTIFY_STOP_RATE_LIMIT_SECONDS=0 \
-        bash "$NOTIFIER" stop omp </dev/null
-)
-grep -q "Task Complete - demo" "$notification_log" || fail "stop omp did not produce a completion notification for the project"
-grep -q "omp completed the task" "$notification_log" || fail "stop omp did not use the omp display name"
-pass "notifier renders 'stop omp' as a completion notification"
+# 3. Runtime contract: the extension forwards raw events; the notifier maps them.
+# The project name comes from $PWD, so run each case in a predictable directory.
+# Assert on the notifier's own log so the same checks work on macOS, Linux, and WSL.
+notifier_log="$HOME/.claude/logs/notifications.log"
 
-# 3b. Kill-switch suppresses omp stop notifications (P1 regression test).
-> "$notification_log"
+run_notifier() {
+    (
+        cd "$test_dir"
+        mkdir -p demo && cd demo
+        PATH="$fake_bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+            CODE_NOTIFY_STOP_RATE_LIMIT_SECONDS=0 \
+            CODE_NOTIFY_NOTIFICATION_RATE_LIMIT_SECONDS=0 \
+            CODE_NOTIFY_EVENT_RATE_LIMIT_SECONDS=0 \
+            bash "$NOTIFIER" "$@" </dev/null
+    )
+}
+
+> "$notifier_log"
+run_notifier omp agent_end stop
+grep -q "\[omp\] \[demo\] omp completed the task" "$notifier_log" || fail "omp agent_end did not produce a completion notification for the project"
+pass "notifier renders omp agent_end as a completion notification"
+
+> "$notifier_log"
+run_notifier omp agent_end error
+grep -q "\[omp\] \[demo\] An error occurred in omp" "$notifier_log" || fail "omp agent_end error did not produce an error notification"
+pass "notifier maps the error stop reason"
+
+> "$notifier_log"
+run_notifier omp agent_end aborted
+grep -q "\[omp\] \[demo\] omp session cancelled" "$notifier_log" || fail "omp aborted did not produce a cancelled notification"
+grep -q "Error" "$notifier_log" && fail "omp aborted was still treated as an error"
+pass "notifier maps aborted to a cancelled notification"
+
+> "$notifier_log"
+run_notifier omp approval
+grep -q "\[omp\] \[demo\] omp needs your input" "$notifier_log" || fail "omp approval did not produce an input-required notification"
+pass "notifier maps omp approvals"
+
+> "$notifier_log"
+set_omp_events "stop|error|approval|subagent"
+run_notifier omp subagent_end
+grep -q "\[omp\] \[demo\] omp subagent completed" "$notifier_log" || fail "omp subagent_end did not produce a subagent notification"
+pass "notifier maps omp subagent completions"
+reset_omp_events
+
+# 3b. Kill-switch suppresses omp notifications (P1 regression test).
+# The stop reason is arg3, so this also guards the project-scope exclusion.
+> "$notifier_log"
 touch "$HOME/.claude/notifications/disabled"
-(
-    cd "$test_dir"
-    mkdir -p demo2 && cd demo2
-    PATH="$fake_bin:/usr/bin:/bin:/usr/sbin:/sbin" \
-        CODE_NOTIFY_STOP_RATE_LIMIT_SECONDS=0 \
-        bash "$NOTIFIER" stop omp </dev/null
-)
-[[ ! -s "$notification_log" ]] || fail "kill switch did not suppress omp stop notification"
+run_notifier omp agent_end stop
+[[ ! -s "$notifier_log" ]] || fail "kill switch did not suppress omp notification"
 rm -f "$HOME/.claude/notifications/disabled"
 pass "global kill switch suppresses omp notifications"
+
+# 3c. Mute also covers error outcomes, so `cn off omp` silences a failed run.
+> "$notifier_log"
+touch "$HOME/.claude/notifications/disabled.omp"
+run_notifier omp agent_end error
+[[ ! -s "$notifier_log" ]] || fail "tool mute did not suppress omp error notification"
+rm -f "$HOME/.claude/notifications/disabled.omp"
+pass "tool mute suppresses omp error notifications"
+
+# 3d. Legacy contract stays valid for extensions generated before the v2 marker.
+> "$notifier_log"
+run_notifier stop omp
+grep -q "\[omp\] \[demo\] omp completed the task" "$notifier_log" || fail "legacy 'stop omp' no longer renders a completion notification"
+
+> "$notifier_log"
+run_notifier error omp
+grep -q "\[omp\] \[demo\] An error occurred in omp" "$notifier_log" || fail "legacy 'error omp' no longer renders an error notification"
+pass "legacy stop/error omp invocations still work"
+
+# 3e. Event switches also filter direct/legacy notifier calls, not just the extension.
+set_omp_events "error"
+> "$notifier_log"
+run_notifier omp agent_end stop
+[[ ! -s "$notifier_log" ]] || fail "disabled stop still produced a notification"
+
+> "$notifier_log"
+run_notifier stop omp
+[[ ! -s "$notifier_log" ]] || fail "legacy stop ignored the omp event switch"
+
+> "$notifier_log"
+run_notifier omp agent_end error
+grep -q "\[omp\] \[demo\] An error occurred in omp" "$notifier_log" || fail "enabled error did not notify while other events were off"
+reset_omp_events
+pass "notifier honors omp event switches for direct and legacy calls"
 
 # 4. Disable removes the managed file.
 enable_omp_hooks || fail "enable_omp_hooks failed"

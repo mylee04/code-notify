@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Core notification functionality for Code-Notify
-# Supports: Claude Code, Codex, Gemini CLI
+# Supports: Claude Code, Codex, Gemini CLI, Oh My Pi (omp)
 
 # Get arguments:
 #   Claude/Gemini: notify.sh <hook_type> <tool_name> [project_name]
@@ -13,6 +13,7 @@ RAW_ARG3="${3:-}"
 # Source shared utilities
 NOTIFIER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$NOTIFIER_DIR/../utils/detect.sh"
+source "$NOTIFIER_DIR/../utils/omp-events.sh"
 source "$NOTIFIER_DIR/../utils/voice.sh"
 source "$NOTIFIER_DIR/../utils/sound.sh"
 source "$NOTIFIER_DIR/../utils/channels.sh"
@@ -20,6 +21,7 @@ source "$NOTIFIER_DIR/../utils/usage.sh"
 source "$NOTIFIER_DIR/../utils/click-through-store.sh"
 source "$NOTIFIER_DIR/../utils/click-through-runtime.sh"
 source "$NOTIFIER_DIR/../utils/click-through-resolver.sh"
+source "$NOTIFIER_DIR/../utils/lang.sh"
 
 has_jq() {
     command -v jq >/dev/null 2>&1
@@ -162,7 +164,33 @@ PY
 }
 
 HOOK_DATA=""
-if [[ "$RAW_ARG1" == "codex" ]]; then
+OMP_SUBTYPE=""
+if [[ "$RAW_ARG1" == "omp" ]]; then
+    # omp extension contract: notifier.sh omp <event> [detail]
+    # The generated extension forwards raw events; hook-type mapping lives here so
+    # the bash and PowerShell notifiers share one decision point.
+    TOOL_NAME="omp"
+    PROJECT_NAME="$(basename "$PWD")"
+    case "${RAW_ARG2:-agent_end}" in
+        "agent_end")
+            case "$RAW_ARG3" in
+                "aborted") HOOK_TYPE="cancelled" ;;
+                "error"|"length") HOOK_TYPE="error" ;;
+                *) HOOK_TYPE="stop" ;;
+            esac
+            ;;
+        "approval")
+            HOOK_TYPE="notification"
+            OMP_SUBTYPE="approval"
+            ;;
+        "subagent_end")
+            HOOK_TYPE="SubagentStop"
+            ;;
+        *)
+            HOOK_TYPE="${RAW_ARG2:-stop}"
+            ;;
+    esac
+elif [[ "$RAW_ARG1" == "codex" ]]; then
     TOOL_NAME="codex"
     HOOK_DATA="$RAW_ARG2"
     HOOK_TYPE=$(get_codex_hook_type)
@@ -175,6 +203,21 @@ else
     # Read hook data from stdin (Claude Code passes JSON with hook context)
     if [[ ! -t 0 ]]; then
         HOOK_DATA=$(cat 2>/dev/null || true)
+    fi
+fi
+
+# omp event switches: drop disabled categories before any delivery work.
+if [[ "$TOOL_NAME" == "omp" ]]; then
+    OMP_EVENT_CATEGORY=""
+    case "$HOOK_TYPE" in
+        "stop") OMP_EVENT_CATEGORY="stop" ;;
+        "cancelled") OMP_EVENT_CATEGORY="stop" ;;
+        "error") OMP_EVENT_CATEGORY="error" ;;
+        "notification") [[ "${OMP_SUBTYPE:-}" == "approval" ]] && OMP_EVENT_CATEGORY="approval" ;;
+        "SubagentStop") OMP_EVENT_CATEGORY="subagent" ;;
+    esac
+    if [[ -n "$OMP_EVENT_CATEGORY" ]] && ! omp_event_is_enabled "$OMP_EVENT_CATEGORY"; then
+        exit 0
     fi
 fi
 
@@ -216,6 +259,11 @@ get_legacy_rate_limit_file() {
 }
 
 get_notification_subtype() {
+    if [[ -n "${OMP_SUBTYPE:-}" ]]; then
+        printf '%s\n' "$OMP_SUBTYPE"
+        return 0
+    fi
+
     if [[ "$HOOK_DATA" == *"idle_prompt"* ]]; then
         printf '%s\n' "idle_prompt"
         return 0
@@ -303,7 +351,8 @@ is_project_scoped_notification() {
         return 0
     fi
 
-    if [[ "$RAW_ARG1" != "codex" ]] && [[ -n "$RAW_ARG3" ]]; then
+    # omp's third argument is the stop reason, not a project name.
+    if [[ "$RAW_ARG1" != "codex" ]] && [[ "$RAW_ARG1" != "omp" ]] && [[ -n "$RAW_ARG3" ]]; then
         return 0
     fi
 
@@ -458,7 +507,7 @@ should_suppress_notification() {
 }
 
 # Check if notification should be suppressed
-if [[ "$HOOK_TYPE" == "stop" ]] || [[ "$HOOK_TYPE" == "notification" ]] || [[ "$HOOK_TYPE" == "PreToolUse" ]] || is_claude_event_hook; then
+if [[ "$HOOK_TYPE" == "stop" ]] || [[ "$HOOK_TYPE" == "cancelled" ]] || [[ "$HOOK_TYPE" == "notification" ]] || [[ "$HOOK_TYPE" == "error" ]] || [[ "$HOOK_TYPE" == "PreToolUse" ]] || is_claude_event_hook; then
     if should_suppress_notification; then
         exit 0
     fi
@@ -477,79 +526,87 @@ fi
 case "$HOOK_TYPE" in
     "stop")
         TITLE="$TOOL_DISPLAY ✅"
-        SUBTITLE="Task Complete"
-        MESSAGE="$TOOL_DISPLAY completed the task"
-        VOICE_MESSAGE="$TOOL_DISPLAY completed the task"
+        SUBTITLE="$(t "task_complete")"
+        MESSAGE="$TOOL_DISPLAY $(t "completed_the_task")"
+        VOICE_MESSAGE="$TOOL_DISPLAY $(t "completed_the_task")"
         SOUND="Glass"
         ;;
     "notification")
         TITLE="$TOOL_DISPLAY 🔔"
-        SUBTITLE="Input Required"
-        MESSAGE="$TOOL_DISPLAY needs your input"
-        VOICE_MESSAGE="$TOOL_DISPLAY needs your input"
+        SUBTITLE="$(t "input_required")"
+        MESSAGE="$TOOL_DISPLAY $(t "needs_your_input")"
+        VOICE_MESSAGE="$TOOL_DISPLAY $(t "needs_your_input")"
         SOUND="Ping"
         ;;
     "SubagentStart")
         TITLE="$TOOL_DISPLAY 🤖"
-        SUBTITLE="Subagent Started"
-        MESSAGE="$TOOL_DISPLAY started a subagent"
-        VOICE_MESSAGE="$TOOL_DISPLAY started a subagent"
+        SUBTITLE="$(t "subagent_started")"
+        MESSAGE="$TOOL_DISPLAY $(t "started_a_subagent")"
+        VOICE_MESSAGE="$TOOL_DISPLAY $(t "started_a_subagent")"
         SOUND="Pop"
         ;;
     "SubagentStop")
         TITLE="$TOOL_DISPLAY ✅"
-        SUBTITLE="Subagent Complete"
-        MESSAGE="$TOOL_DISPLAY subagent completed"
-        VOICE_MESSAGE="$TOOL_DISPLAY subagent completed"
+        SUBTITLE="$(t "subagent_complete")"
+        MESSAGE="$TOOL_DISPLAY $(t "subagent_completed")"
+        VOICE_MESSAGE="$TOOL_DISPLAY $(t "subagent_completed")"
         SOUND="Glass"
         ;;
     "TeammateIdle")
         TITLE="$TOOL_DISPLAY 🔔"
-        SUBTITLE="Teammate Idle"
-        MESSAGE="$TOOL_DISPLAY teammate is waiting for input"
-        VOICE_MESSAGE="$TOOL_DISPLAY teammate is waiting for input"
+        SUBTITLE="$(t "waiting_for_input")"
+        MESSAGE="$TOOL_DISPLAY $(t "teammate_waiting")"
+        VOICE_MESSAGE="$TOOL_DISPLAY $(t "teammate_waiting")"
         SOUND="Ping"
         ;;
     "TaskCreated")
         TITLE="$TOOL_DISPLAY 📌"
-        SUBTITLE="Task Created"
-        MESSAGE="$TOOL_DISPLAY agent-team task was created"
-        VOICE_MESSAGE="$TOOL_DISPLAY task created"
+        SUBTITLE="$(t "task_created")"
+        MESSAGE="$TOOL_DISPLAY $(t "team_task_created")"
+        VOICE_MESSAGE="$TOOL_DISPLAY $(t "task_created")"
         SOUND="Pop"
         ;;
     "TaskCompleted")
         TITLE="$TOOL_DISPLAY ✅"
-        SUBTITLE="Task Complete"
-        MESSAGE="$TOOL_DISPLAY agent-team task completed"
-        VOICE_MESSAGE="$TOOL_DISPLAY task completed"
+        SUBTITLE="$(t "team_task_complete")"
+        MESSAGE="$TOOL_DISPLAY $(t "team_task_completed")"
+        VOICE_MESSAGE="$TOOL_DISPLAY $(t "task_complete")"
         SOUND="Glass"
+        ;;
+    "cancelled")
+        TITLE="$TOOL_DISPLAY ⏹"
+        SUBTITLE="$(t "cancelled")"
+        MESSAGE="$TOOL_DISPLAY $(t "session_cancelled")"
+        VOICE_MESSAGE="$MESSAGE"
+        SOUND="Pop"
         ;;
     "error"|"failed")
         TITLE="$TOOL_DISPLAY ❌"
-        SUBTITLE="Error"
-        MESSAGE="An error occurred in $TOOL_DISPLAY"
-        VOICE_MESSAGE="An error occurred in $TOOL_DISPLAY"
+        SUBTITLE="$(t "error")"
+        MESSAGE="$(t "error_occurred")"
+        MESSAGE="${MESSAGE//\{tool\}/$TOOL_DISPLAY}"
+        VOICE_MESSAGE="$MESSAGE"
         SOUND="Basso"
         ;;
     "test")
         TITLE="Code-Notify Test ✅"
         SUBTITLE="$PROJECT_NAME"
-        MESSAGE="Notifications are working!"
-        VOICE_MESSAGE="Notifications are working"
+        MESSAGE="$(t "notifications_working")"
+        VOICE_MESSAGE="$(t "notifications_working")"
         SOUND="Glass"
         ;;
     "usage")
-        TITLE="${CODE_NOTIFY_USAGE_TITLE:-$TOOL_DISPLAY usage alert}"
-        SUBTITLE="Usage Alert"
-        MESSAGE="${CODE_NOTIFY_USAGE_MESSAGE:-$TOOL_DISPLAY usage changed}"
-        VOICE_MESSAGE="${CODE_NOTIFY_USAGE_VOICE_MESSAGE:-$TOOL_DISPLAY usage alert}"
+        TITLE="${CODE_NOTIFY_USAGE_TITLE:-$TOOL_DISPLAY $(t "usage_alert")}"
+        SUBTITLE="$(t "usage_alert")"
+        MESSAGE="${CODE_NOTIFY_USAGE_MESSAGE:-$TOOL_DISPLAY $(t "usage_changed")}"
+        VOICE_MESSAGE="${CODE_NOTIFY_USAGE_VOICE_MESSAGE:-$TOOL_DISPLAY $(t "usage_alert")}"
         SOUND="Ping"
         ;;
     "usage_reset")
-        TITLE="${CODE_NOTIFY_USAGE_TITLE:-$TOOL_DISPLAY tokens reset}"
-        SUBTITLE="Tokens Reset"
-        MESSAGE="${CODE_NOTIFY_USAGE_MESSAGE:-$TOOL_DISPLAY tokens have reset. Usage is back to 100%.}"
-        VOICE_MESSAGE="${CODE_NOTIFY_USAGE_VOICE_MESSAGE:-$TOOL_DISPLAY tokens have reset}"
+        TITLE="${CODE_NOTIFY_USAGE_TITLE:-$TOOL_DISPLAY $(t "tokens_reset")}"
+        SUBTITLE="$(t "tokens_reset")"
+        MESSAGE="${CODE_NOTIFY_USAGE_MESSAGE:-$TOOL_DISPLAY $(t "tokens_have_reset")}"
+        VOICE_MESSAGE="${CODE_NOTIFY_USAGE_VOICE_MESSAGE:-$TOOL_DISPLAY $(t "tokens_reset")}"
         SOUND="Hero"
         ;;
     "PreToolUse")
@@ -570,7 +627,7 @@ except Exception:
         fi
 
         TITLE="$TOOL_DISPLAY ❓"
-        SUBTITLE="Question"
+        SUBTITLE="$(t "question")"
         if [[ -n "$ASK_QUESTION_TEXT" ]]; then
             MESSAGE=$(printf '%s\n' "$ASK_QUESTION_TEXT" | head -c 150 | tr '\n' ' ')
             MESSAGE="${MESSAGE% }"
@@ -578,16 +635,16 @@ except Exception:
                 MESSAGE="${MESSAGE}..."
             fi
         else
-            MESSAGE="$TOOL_DISPLAY is asking a question"
+            MESSAGE="$TOOL_DISPLAY $(t "is_asking")"
         fi
-        VOICE_MESSAGE="$TOOL_DISPLAY is asking a question"
+        VOICE_MESSAGE="$TOOL_DISPLAY $(t "is_asking")"
         SOUND="Ping"
         ;;
     *)
         TITLE="$TOOL_DISPLAY 📢"
-        SUBTITLE="Status Update"
+        SUBTITLE="$(t "status_update")"
         MESSAGE="$TOOL_DISPLAY: $HOOK_TYPE"
-        VOICE_MESSAGE="$TOOL_DISPLAY status update"
+        VOICE_MESSAGE="$TOOL_DISPLAY $(t "status_update")"
         SOUND="Pop"
         ;;
 esac

@@ -2,6 +2,9 @@
 
 # Configuration management for Code-Notify
 
+_code_notify_config_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$_code_notify_config_dir/../utils/omp-events.sh"
+
 # Default paths - Claude Code
 DEFAULT_CLAUDE_HOME="$HOME/.claude"
 ALT_CLAUDE_SETTINGS_HOME="$HOME/.config/.claude"
@@ -59,6 +62,7 @@ OMP_HOME="${OMP_HOME:-$HOME/.omp}"
 OMP_EXTENSIONS_DIR="${OMP_EXTENSIONS_DIR:-$OMP_HOME/agent/extensions}"
 OMP_EXTENSION_FILE="$OMP_EXTENSIONS_DIR/code-notify.js"
 OMP_EXTENSION_MARKER="code-notify: managed omp extension"
+OMP_EXTENSION_VERSION_MARKER="code-notify: managed omp extension v2"
 
 # Ensure config directory exists
 ensure_config_dir() {
@@ -1602,9 +1606,10 @@ PYTHON
 # ============================================
 # omp loads JS/TS extension modules from ~/.omp/agent/extensions instead of
 # reading hook commands from a config file. So enabling = writing a managed
-# extension that forwards omp's agent_end event to notifier.sh; disabling =
-# removing that file. All downstream delivery (sound, voice, channels,
-# click-through, kill switch, rate limiting) is reused through notifier.sh.
+# extension that forwards omp lifecycle events (completion, approvals, subagent
+# ends) to notifier.sh; disabling = removing that file. All downstream delivery
+# (sound, voice, channels, click-through, kill switch, rate limiting) is reused
+# through notifier.sh.
 
 # Generate the omp extension module that forwards completion events to the notifier
 generate_omp_extension() {
@@ -1613,45 +1618,137 @@ generate_omp_extension() {
     notify_script="${notify_script//\\/\\\\}"
     notify_script="${notify_script//\"/\\\"}"
     cat << EOF
-// ${OMP_EXTENSION_MARKER}
+// ${OMP_EXTENSION_VERSION_MARKER}
 // Created by \`cn on omp\`; removed by \`cn off omp\`. Do not edit -- regenerated on enable.
 // omp (Oh My Pi) loads extension modules instead of config-file hooks, so this
-// file forwards the "agent finished" event to code-notify's notifier.
+// file forwards lifecycle events to code-notify's notifier.
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 const NOTIFIER = "${notify_script}";
+const EVENTS_FILE = process.env.CODE_NOTIFY_OMP_EVENTS_FILE || join(homedir(), ".claude", "notifications", "events-omp");
+const ALL_EVENTS = ["stop", "error", "approval", "subagent"];
+const DEFAULT_EVENTS = ["stop", "error", "approval"];
+// omp has no question event; its ask tool blocks for an answer even under
+// approvalMode: yolo, so tool_call is the only reliable signal.
+const QUESTION_TOOLS = ["ask", "askuserquestion"];
+
+// The notifier also filters, but checking here avoids spawning a process for
+// events the user turned off. A missing file means defaults; an empty file
+// means every event is off.
+function enabledEvents() {
+  let raw;
+  try {
+    raw = readFileSync(EVENTS_FILE, "utf8");
+  } catch (err) {
+    return new Set(DEFAULT_EVENTS);
+  }
+  const events = new Set();
+  for (const part of raw.split(/[|,\s]+/)) {
+    const event = part.trim().toLowerCase();
+    if (ALL_EVENTS.includes(event)) events.add(event);
+  }
+  return events;
+}
 
 export default function codeNotify(pi) {
-  pi.on("agent_end", async (event, ctx) => {
-    // Only ping the top-level interactive session; skip subagents/headless runs
-    // unless OMP_NOTIFY_ALL=1 is set.
-    if (!ctx.hasUI && process.env.OMP_NOTIFY_ALL !== "1") return;
-    // Map the final stop reason to the notifier hook type so a failed run produces an
-    // error notification instead of a false success. Scan back to the last assistant
-    // turn: the array can end in a tool-result or custom (bash/compaction) message
-    // that would otherwise mask the outcome.
-    const messages = Array.isArray(event?.messages) ? event.messages : [];
-    let reason;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i] && messages[i].role === "assistant") { reason = messages[i].stopReason; break; }
-    }
-    const hook = (reason === "error" || reason === "aborted" || reason === "length")
-      ? "error" : "stop";
+  const runNotifier = async (args, ctx) => {
     try {
-      // Pass the project name via cwd so the notifier derives it from basename(\$PWD),
-      // keeping the notification scoped globally (not project-scoped) so that
-      // \`cn off\` / the global kill switch correctly suppresses it.
-      await pi.exec(NOTIFIER, [hook, "omp"], { timeout: 5000, cwd: ctx.cwd || undefined });
+      // The notifier derives the project from cwd, keeping the notification global
+      // so \`cn off\` / the global kill switch suppresses it in running sessions.
+      await pi.exec(NOTIFIER, args, { timeout: 10000, cwd: ctx.cwd || undefined });
     } catch (err) {
       // Never let notification failures disrupt the session.
       pi.logger?.debug?.(\`code-notify: notifier exec failed: \${err}\`);
     }
+  };
+
+  // Set when an operator cancel is reported, so the settle that follows does not
+  // also claim the task completed.
+  let suppressNextStop = false;
+
+  pi.on("agent_end", async (event, ctx) => {
+    const allowed = enabledEvents();
+    const isSubagent = ctx.agent?.kind === "sub";
+    const notifyAll = process.env.OMP_NOTIFY_ALL === "1";
+    if (isSubagent) {
+      // Subagents are opt-in: config or the legacy OMP_NOTIFY_ALL switch.
+      if (!allowed.has("subagent") && !notifyAll) return;
+    } else if (!ctx.hasUI && !notifyAll) {
+      return;
+    }
+
+    // Report the raw stop reason; the notifier maps it to success/error.
+    const messages = Array.isArray(event?.messages) ? event.messages : [];
+    let lastAssistant;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i] && messages[i].role === "assistant") { lastAssistant = messages[i]; break; }
+    }
+    const reason = lastAssistant?.stopReason;
+    if (isSubagent) {
+      await runNotifier(["omp", "subagent_end"], ctx);
+      return;
+    }
+
+    // agent_end fires at the end of every main-agent loop, including while
+    // background jobs and subagents are still running. Only failures are safe
+    // to report here; normal completion waits for session_stop.
+    if (reason !== "error" && reason !== "length" && reason !== "aborted") {
+      suppressNextStop = false; // the loop moved on; a pending cancel is stale
+      return;
+    }
+    if (reason === "aborted") {
+      // Rules and other programmatic interrupts abort the stream too; omp marks
+      // an operator cancel with this exact message, and anything else is noise.
+      const detail = typeof lastAssistant?.errorMessage === "string" ? lastAssistant.errorMessage.trim() : "";
+      if (detail.toLowerCase() !== "interrupted by user") return;
+      if (!allowed.has("stop")) return;
+      // The settle that follows must not also report a completed task.
+      suppressNextStop = true;
+      await runNotifier(["omp", "agent_end", "aborted"], ctx);
+      return;
+    }
+    suppressNextStop = false;
+    if (!allowed.has("error")) return;
+    await runNotifier(["omp", "agent_end", reason], ctx);
+  });
+
+  // session_stop is the main-session stop hook and defers until agent-owned
+  // background jobs are idle, so it is the only reliable completion signal.
+  pi.on("session_stop", async (_event, ctx) => {
+    if (suppressNextStop) { suppressNextStop = false; return; }
+    if (!enabledEvents().has("stop")) return;
+    if (!ctx.hasUI && process.env.OMP_NOTIFY_ALL !== "1") return;
+    // Do not hold the settle path open while the notifier starts.
+    const schedule = typeof ctx.setTimeout === "function" ? ctx.setTimeout.bind(ctx) : setTimeout;
+    schedule(() => { void runNotifier(["omp", "agent_end", "stop"], ctx); }, 0);
+  });
+
+  // omp emits approval events only when an extension subscribes.
+  pi.on("tool_approval_requested", async (_event, ctx) => {
+    if (!enabledEvents().has("approval")) return;
+    if (!ctx.hasUI && process.env.OMP_NOTIFY_ALL !== "1") return;
+    await runNotifier(["omp", "approval"], ctx);
+  });
+
+  // Questions from omp's ask tool also wait for the user, but they do not go
+  // through the approval gate (especially under approvalMode: yolo).
+  pi.on("tool_call", async (event, ctx) => {
+    const name = String(event?.toolName || "").toLowerCase();
+    if (!QUESTION_TOOLS.includes(name)) return;
+    if (!enabledEvents().has("approval")) return;
+    if (!ctx.hasUI && process.env.OMP_NOTIFY_ALL !== "1") return;
+    await runNotifier(["omp", "approval"], ctx);
   });
 }
 EOF
 }
 
-# Check if omp notifications are enabled
+# Check if omp notifications are enabled.
+# The version marker makes pre-v2 extensions stale so `cn on omp` regenerates them.
 is_omp_enabled() {
-    [[ -f "$OMP_EXTENSION_FILE" ]] && grep -q "$OMP_EXTENSION_MARKER" "$OMP_EXTENSION_FILE" 2>/dev/null
+    [[ -f "$OMP_EXTENSION_FILE" ]] && grep -q "$OMP_EXTENSION_VERSION_MARKER" "$OMP_EXTENSION_FILE" 2>/dev/null
 }
 
 # Enable omp notifications by writing a managed extension module

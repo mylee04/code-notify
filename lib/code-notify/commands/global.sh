@@ -10,6 +10,7 @@ source "$GLOBAL_CMD_DIR/../utils/help.sh"
 source "$GLOBAL_CMD_DIR/../utils/click-through.sh"
 source "$GLOBAL_CMD_DIR/../utils/channels.sh"
 source "$GLOBAL_CMD_DIR/../utils/usage.sh"
+source "$GLOBAL_CMD_DIR/../utils/lang.sh"
 
 CODE_NOTIFY_RELEASES_API="https://api.github.com/repos/mylee04/code-notify/releases/latest"
 
@@ -54,6 +55,9 @@ handle_global_command() {
             ;;
         "click-through")
             handle_click_through_command "$@"
+            ;;
+        "lang")
+            handle_lang_command "$@"
             ;;
         "help")
             show_help
@@ -614,13 +618,25 @@ show_status() {
         if is_tool_enabled "omp"; then
             show_configured_tool_status omp omp
             echo "     Config: $OMP_EXTENSION_FILE"
-            echo "     Events: completion via agent_end extension"
+            local omp_events
+            omp_events="$(get_omp_events)"
+            echo "     Events: ${omp_events:-none}"
         else
             echo "  ${MUTE} omp: ${DIM}DISABLED${RESET}"
         fi
     else
         echo "  ${DIM}- omp: not installed${RESET}"
     fi
+
+    # Language status
+    local lang_display
+    lang_display="$(get_lang)"
+    case "$lang_display" in
+        "zh") lang_display="中文" ;;
+        *) lang_display="English" ;;
+    esac
+    echo "  ${GLOBE} Language: ${CYAN}$lang_display${RESET}"
+    echo ""
 
     # Voice status
     echo ""
@@ -1008,11 +1024,98 @@ show_voice_status() {
 # Alert Types Management
 # ============================================
 
+# Handle omp notification event switches.
+# Usage: cn alerts omp [on|off <event>|reset]
+handle_omp_alerts_command() {
+    local subcommand="${1:-status}"
+    local event="${2:-}"
+
+    case "$subcommand" in
+        "status"|"")
+            show_omp_alerts_status
+            ;;
+        "on"|"off")
+            event="$(printf '%s' "$event" | tr '[:upper:]' '[:lower:]')"
+            if [[ -z "$event" ]]; then
+                error "Please specify an omp event: stop, error, approval, subagent"
+                return 1
+            fi
+            case " stop error approval subagent " in
+                *" $event "*) ;;
+                *)
+                    error "Unknown omp event: $event"
+                    info "Available: stop, error, approval, subagent"
+                    return 1
+                    ;;
+            esac
+
+            if [[ "$subcommand" == "on" ]]; then
+                enable_omp_event "$event"
+                success "omp $event notifications ENABLED"
+            else
+                disable_omp_event "$event"
+                success "omp $event notifications DISABLED"
+            fi
+            echo ""
+            show_omp_alerts_status
+            ;;
+        "reset")
+            reset_omp_events
+            success "omp event types reset to default (stop|error|approval)"
+            ;;
+        "help"|"-h"|"--help")
+            echo "Usage: cn alerts omp [on|off <event>|reset]"
+            echo "Events: stop, error, approval, subagent"
+            ;;
+        *)
+            error "Unknown omp alerts command: $subcommand"
+            show_omp_alerts_status
+            return 1
+            ;;
+    esac
+}
+
+show_omp_alerts_status() {
+    local current event description
+
+    current="$(get_omp_events)"
+
+    header "omp Event Types"
+    echo ""
+    echo "  Current: ${CYAN}${current:-none}${RESET}"
+    echo ""
+
+    for event in stop error approval subagent; do
+        case "$event" in
+            stop) description="task completed or cancelled" ;;
+            error) description="task ended with an error" ;;
+            approval) description="tool approval or omp question" ;;
+            subagent) description="subagent finished" ;;
+        esac
+
+        if omp_event_is_enabled "$event"; then
+            echo "    ${CHECK_MARK} ${GREEN}$event${RESET} - $description"
+        else
+            echo "    ${MUTE} ${DIM}$event${RESET} - $description"
+        fi
+    done
+
+    echo ""
+    info "Config: $OMP_EVENTS_FILE"
+    info "Reset:  cn alerts omp reset"
+}
+
 # Handle alerts commands
 # Usage: cn alerts, cn alerts add <type>, cn alerts remove <type>, cn alerts reset
 handle_alerts_command() {
     local subcommand="${1:-}"
     local type="${2:-}"
+
+    if [[ "$subcommand" == "omp" ]]; then
+        shift
+        handle_omp_alerts_command "$@"
+        return
+    fi
 
     case "$subcommand" in
         "")
@@ -1396,4 +1499,63 @@ show_sound_status() {
     echo "  ${CYAN}cn sound default${RESET}         Reset to system default"
     echo "  ${CYAN}cn sound test${RESET}            Play current sound"
     echo "  ${CYAN}cn sound list${RESET}            Show available system sounds"
+}
+
+# ============================================
+# Language / i18n Management
+# ============================================
+
+# Handle lang commands
+# Usage: cn lang, cn lang <locale>, cn lang status
+handle_lang_command() {
+    local subcommand="${1:-status}"
+
+    case "$subcommand" in
+        "zh"|"zh-CN"|"zh_CN"|"cn"|"chinese")
+            set_lang "zh"
+            success "语言已切换为中文"
+            info "通知文案将显示为中文。运行 ${CYAN}cn test${RESET} 测试效果。"
+            ;;
+        "en"|"english")
+            set_lang "en"
+            success "Language set to English"
+            info "Notifications will now display in English. Run ${CYAN}cn test${RESET} to verify."
+            ;;
+        "status"|"")
+            local current
+            current=$(get_lang)
+            case "$current" in
+                "zh")
+                    echo "当前语言: 中文 (zh)"
+                    echo ""
+                    echo "切换为英文: ${CYAN}cn lang en${RESET}"
+                    ;;
+                *)
+                    echo "Current language: English (en)"
+                    echo ""
+                    echo "Switch to Chinese: ${CYAN}cn lang zh${RESET}"
+                    ;;
+            esac
+            ;;
+        "help"|"-h"|"--help")
+            echo ""
+            echo "Usage: cn lang [locale|status]"
+            echo ""
+            echo "Locales:"
+            echo "  ${CYAN}en${RESET}    English (default)"
+            echo "  ${CYAN}zh${RESET}    中文"
+            echo ""
+            echo "Examples:"
+            echo "  cn lang zh       # Switch to Chinese"
+            echo "  cn lang en       # Switch to English"
+            echo "  cn lang status   # Show current language"
+            ;;
+        *)
+            error "Unknown language: $subcommand"
+            echo ""
+            echo "Available: en, zh"
+            echo "Usage: cn lang <en|zh>"
+            return 1
+            ;;
+    esac
 }

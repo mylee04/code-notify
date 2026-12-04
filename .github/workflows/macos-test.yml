@@ -41,6 +41,11 @@ jobs:
         bash -n scripts/install.sh
         echo "Syntax check passed!"
 
+    - name: Verify notifier executable bit
+      run: |
+        test -x lib/code-notify/core/notifier.sh
+        echo "notifier.sh is executable"
+
     - name: Test main script syntax
       run: |
         bash -n bin/code-notify
