@@ -1683,11 +1683,26 @@ export default function codeNotify(pi) {
     }
     if (isSubagent) {
       await runNotifier(["omp", "subagent_end"], ctx);
-    } else {
-      const category = (reason === "error" || reason === "length") ? "error" : "stop";
-      if (!allowed.has(category)) return;
-      await runNotifier(["omp", "agent_end", reason || "stop"], ctx);
+      return;
     }
+
+    // agent_end fires at the end of every main-agent loop, including while
+    // background jobs and subagents are still running. Only failures are safe
+    // to report here; normal completion waits for session_stop.
+    if (reason !== "error" && reason !== "length" && reason !== "aborted") return;
+    const category = reason === "aborted" ? "stop" : "error";
+    if (!allowed.has(category)) return;
+    await runNotifier(["omp", "agent_end", reason], ctx);
+  });
+
+  // session_stop is the main-session stop hook and defers until agent-owned
+  // background jobs are idle, so it is the only reliable completion signal.
+  pi.on("session_stop", async (_event, ctx) => {
+    if (!enabledEvents().has("stop")) return;
+    if (!ctx.hasUI && process.env.OMP_NOTIFY_ALL !== "1") return;
+    // Do not hold the settle path open while the notifier starts.
+    const schedule = typeof ctx.setTimeout === "function" ? ctx.setTimeout.bind(ctx) : setTimeout;
+    schedule(() => { void runNotifier(["omp", "agent_end", "stop"], ctx); }, 0);
   });
 
   // omp emits approval events only when an extension subscribes.

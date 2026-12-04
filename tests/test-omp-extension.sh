@@ -78,6 +78,7 @@ enable_omp_hooks || fail "enable_omp_hooks failed"
 grep -q "$OMP_EXTENSION_MARKER" "$ext_file" || fail "managed marker missing from extension"
 grep -q 'pi.on("agent_end"' "$ext_file" || fail "extension does not hook agent_end"
 grep -q 'pi.on("tool_approval_requested"' "$ext_file" || fail "extension does not hook tool approvals"
+grep -q 'pi.on("session_stop"' "$ext_file" || fail "extension does not wait for session settle"
 grep -q 'pi.on("tool_call"' "$ext_file" || fail "extension does not hook omp questions"
 # Extension forwards raw events; notifier owns the success/error mapping.
 grep -q '"omp", "agent_end"' "$ext_file" || fail "extension does not forward agent_end events"

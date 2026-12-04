@@ -44,7 +44,7 @@ const fakePi = {
 
 mod.default(fakePi);
 
-for (const event of ["agent_end", "tool_approval_requested", "tool_call"]) {
+for (const event of ["agent_end", "session_stop", "tool_approval_requested", "tool_call"]) {
   if (typeof handlers[event] !== "function") {
     throw new Error(`extension did not register ${event}`);
   }
@@ -101,6 +101,10 @@ const mainCtx = (overrides = {}) => ({
   hasUI: true,
   cwd: "/work/myrepo",
   agent: { kind: "main" },
+  setTimeout: (fn) => {
+    fn();
+    return 0;
+  },
   ...overrides,
 });
 
@@ -110,7 +114,11 @@ const subCtx = (overrides = {}) =>
 try {
   reset();
   await invoke("agent_end", { messages: [] }, mainCtx());
-  expectCall(["omp", "agent_end", "stop"], "normal completion");
+  expectNoCall("main agent_end waits for session_stop");
+
+  reset();
+  await invoke("session_stop", {}, mainCtx());
+  expectCall(["omp", "agent_end", "stop"], "session_stop completion");
 
   reset();
   await invoke(
@@ -132,9 +140,13 @@ try {
   await invoke("agent_end", { messages: [] }, mainCtx({ hasUI: false }));
   expectNoCall("headless default");
 
+  reset();
+  await invoke("session_stop", {}, mainCtx({ hasUI: false }));
+  expectNoCall("headless session_stop");
+
   process.env.OMP_NOTIFY_ALL = "1";
   reset();
-  await invoke("agent_end", { messages: [] }, mainCtx({ hasUI: false }));
+  await invoke("session_stop", {}, mainCtx({ hasUI: false }));
   expectCall(["omp", "agent_end", "stop"], "headless with OMP_NOTIFY_ALL");
   delete process.env.OMP_NOTIFY_ALL;
 
@@ -176,6 +188,10 @@ try {
   expectNoCall("stop disabled by events file");
 
   reset();
+  await invoke("session_stop", {}, mainCtx());
+  expectNoCall("session_stop respects the stop switch");
+
+  reset();
   await invoke("agent_end", { messages: [{ role: "assistant", stopReason: "error" }] }, mainCtx());
   expectCall(["omp", "agent_end", "error"], "error enabled by events file");
 
@@ -200,23 +216,23 @@ try {
 
   writeEvents("");
   reset();
-  await invoke("agent_end", { messages: [] }, mainCtx());
+  await invoke("session_stop", {}, mainCtx());
   expectNoCall("empty events file disables stop");
 
   process.env.OMP_NOTIFY_ALL = "1";
   reset();
-  await invoke("agent_end", { messages: [] }, mainCtx({ hasUI: false }));
+  await invoke("session_stop", {}, mainCtx({ hasUI: false }));
   expectNoCall("empty events file filters headless stop");
   delete process.env.OMP_NOTIFY_ALL;
 
   clearEvents();
   reset();
-  await invoke("agent_end", { messages: [] }, mainCtx());
+  await invoke("session_stop", {}, mainCtx());
   expectCall(["omp", "agent_end", "stop"], "defaults restored after removing the file");
 
   throwNext = true;
   reset();
-  await invoke("agent_end", { messages: [] }, mainCtx());
+  await invoke("session_stop", {}, mainCtx());
 } finally {
   delete process.env.OMP_NOTIFY_ALL;
   delete process.env.CODE_NOTIFY_OMP_EVENTS_FILE;
